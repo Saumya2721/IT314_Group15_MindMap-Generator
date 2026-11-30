@@ -548,6 +548,53 @@ class TestDeleteUser:
             assert resp.json()["success"] is False
             mock_supa_admin.auth.admin.delete_user.assert_not_called()
 
+    def test_delete_user_with_maps_polls_vector_cleanup_on_first_attempt(self, client: TestClient):
+        """Users with mind maps wait briefly for ARQ vector cleanup so deletion completes on first attempt."""
+        admin_id = "00000000-0000-0000-0000-000000000099"
+        target_id = uuid4()
+        map_id = uuid4()
+
+        mock_redis = MagicMock()
+        mock_redis.enqueue_job = AsyncMock(return_value=MagicMock())
+        mock_job = MagicMock()
+        mock_job.result_info = AsyncMock(side_effect=[None, SimpleNamespace(success=True)])
+
+        with (
+            _patch_admin_auth(admin_id=admin_id),
+            patch("routes.admin.delete_user_storage_files", AsyncMock(return_value=[])),
+            patch("routes.admin.admin") as mock_supa_admin,
+            patch("routes.admin.get_redis_pool", return_value=mock_redis),
+            patch("routes.admin.Job", return_value=mock_job),
+            patch("routes.admin._VECTOR_CLEANUP_POLL_INTERVAL_S", 0.001),
+        ):
+            mock_pool = MagicMock()
+            mock_pool.acquire.return_value.__aenter__.return_value = mock_pool
+            mock_pool.fetchrow = AsyncMock(
+                side_effect=[
+                    None,
+                    {"storage_cleaned_at": None, "map_ids": [map_id]},
+                    {"map_ids": [map_id], "vectors_cleaned_at": None, "vector_attempt": 0},
+                    {"completed_at": None, "actor_id": UUID(admin_id)},
+                ]
+            )
+            mock_pool.fetchval = AsyncMock(side_effect=[target_id, False, True])
+            mock_pool.execute = AsyncMock(return_value=None)
+            cast(FastAPI, client.app).state.pool = mock_pool
+            mock_supa_admin.auth.admin.delete_user = MagicMock()
+
+            resp = client.delete(
+                f"/api/admin/users/{target_id}",
+                headers={"Authorization": "Bearer admin-token"},
+            )
+
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["success"] is True
+            assert "deleted successfully" in data["message"]
+            mock_redis.enqueue_job.assert_awaited_once()
+            assert mock_job.result_info.await_count == 2
+            mock_supa_admin.auth.admin.delete_user.assert_called_once_with(str(target_id))
+
 
 # ---------------------------------------------------------------------------
 # 5. Storage Cleanup Function (delete_user_storage_files)
