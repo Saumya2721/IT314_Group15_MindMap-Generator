@@ -13,7 +13,7 @@ from auth.schemas import (
 from auth.service import AuthService
 from core.config import settings
 from core.security import clear_auth_cookies, set_auth_cookies
-from core.supabase import get_current_user
+from core.supabase import clear_token_cache, get_current_user
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
 
@@ -126,7 +126,9 @@ def reset_password(
     if not token:
         raise HTTPException(status_code=401, detail="Authentication required to reset password")
 
-    return AuthService.reset_password(token=token, new_password=body.new_password)
+    res = AuthService.reset_password(token=token, new_password=body.new_password)
+    clear_token_cache(token=token)
+    return res
 
 
 @router.post("/refresh", status_code=200)
@@ -151,6 +153,12 @@ def refresh_token(request: Request, response: Response, body: RefreshTokenReques
 
 
 @router.post("/logout", status_code=200)
-def logout(response: Response):
+def logout(request: Request, response: Response):
+    token = request.cookies.get("access_token")
+    auth_header = request.headers.get("Authorization")
+    if not token and auth_header and auth_header.startswith("Bearer "):
+        token = auth_header.split(" ", 1)[1]
+    if token:
+        clear_token_cache(token=token)
     clear_auth_cookies(response)
     return {"message": "Logged out successfully"}

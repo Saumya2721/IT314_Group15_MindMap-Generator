@@ -15,7 +15,7 @@ from uuid import UUID
 
 from arq.jobs import Job
 from auth.dependencies import require_admin_role
-from core.supabase import admin
+from core.supabase import admin, clear_profile_cache, clear_token_cache
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from services.pipeline_config import PipelineConfig, PipelineConfigPatch, effective_config, read_config_overrides
 from services.queue import get_redis_pool
@@ -24,6 +24,9 @@ from uploads.service import delete_user_storage_files
 from db.connection import transaction
 
 logger = logging.getLogger(__name__)
+
+_VECTOR_CLEANUP_POLL_ATTEMPTS = 12
+_VECTOR_CLEANUP_POLL_INTERVAL_S = 0.2
 
 router = APIRouter(
     prefix="/admin",
@@ -235,6 +238,8 @@ async def suspend_user(
             conn, actor_id=actor_id, action="user.suspend", target_user_id=user_id, metadata={"status": "suspended"}
         )
 
+    clear_profile_cache(str(user_id))
+    clear_token_cache(user_id=str(user_id))
     return {
         "message": "User suspended successfully",
         "user_id": str(user_id),
@@ -265,6 +270,8 @@ async def unsuspend_user(
             conn, actor_id=actor_id, action="user.unsuspend", target_user_id=user_id, metadata={"status": "active"}
         )
 
+    clear_profile_cache(str(user_id))
+    clear_token_cache(user_id=str(user_id))
     return {
         "message": "User unsuspended successfully",
         "user_id": str(user_id),
@@ -298,13 +305,23 @@ async def delete_user(
             await conn.execute(
                 """
                 INSERT INTO public.account_deletion_requests (user_id, actor_id, map_ids)
-                VALUES ($1, $2, ARRAY(SELECT id FROM public.mind_maps WHERE user_id = $1))
+                VALUES (
+                    $1,
+                    $2,
+                    ARRAY(
+                        SELECT id FROM public.mind_maps WHERE user_id = $1
+                        UNION
+                        SELECT map_id FROM public.pending_vector_cleanups WHERE user_id = $1
+                    )
+                )
                 """,
                 user_id,
                 actor_id,
             )
             await record_audit_log(conn, actor_id=actor_id, action="user.delete.requested", target_user_id=user_id)
 
+    clear_profile_cache(str(user_id))
+    clear_token_cache(user_id=str(user_id))
     phase = "storage cleanup"
     try:
         async with transaction(pool) as conn:
@@ -337,31 +354,59 @@ async def delete_user(
             operation = await conn.fetchrow(
                 "SELECT * FROM public.account_deletion_requests WHERE user_id = $1 FOR UPDATE", user_id
             )
-            if operation.get("map_ids") and operation["vectors_cleaned_at"] is None:
-                redis = get_redis_pool(request)
-                if redis is None:
-                    raise RuntimeError("Queue unavailable")
-                job_id = f"account-vectors:{user_id}:{operation['vector_attempt']}"
-                await redis.enqueue_job(
-                    "delete_account_map_vectors", [str(m) for m in operation["map_ids"]], _job_id=job_id
-                )
-                result = await Job(job_id, redis=redis).result_info()
-                if result is None or not result.success:
+            map_ids_for_cleanup = list(operation.get("map_ids") or [])
+            vectors_cleaned_at = operation.get("vectors_cleaned_at")
+            vector_attempt = int(operation.get("vector_attempt") or 0)
+
+        if map_ids_for_cleanup and vectors_cleaned_at is None:
+            redis = get_redis_pool(request)
+            if redis is None:
+                raise RuntimeError("Queue unavailable")
+            job_id = f"account-vectors:{user_id}:{vector_attempt}"
+            await redis.enqueue_job("delete_account_map_vectors", [str(m) for m in map_ids_for_cleanup], _job_id=job_id)
+            job = Job(job_id, redis=redis)
+            result = await job.result_info()
+            if result is None:
+                # Poll outside the DB transaction so asyncpg pool connections stay free
+                for _ in range(_VECTOR_CLEANUP_POLL_ATTEMPTS):
+                    await asyncio.sleep(_VECTOR_CLEANUP_POLL_INTERVAL_S)
+                    result = await job.result_info()
                     if result is not None:
-                        await conn.execute(
-                            "UPDATE public.account_deletion_requests SET vector_attempt = vector_attempt + 1 "
-                            "WHERE user_id = $1",
-                            user_id,
-                        )
-                    return {
-                        "success": False,
-                        "user_id": str(user_id),
-                        "message": "Vector cleanup is pending. Retry deletion to check its progress.",
-                    }
-                await conn.execute(
-                    "UPDATE public.account_deletion_requests SET vectors_cleaned_at = now() WHERE user_id = $1",
-                    user_id,
-                )
+                        break
+
+            if result is not None and result.success:
+                async with transaction(pool) as conn:
+                    await conn.execute(
+                        "UPDATE public.account_deletion_requests SET vectors_cleaned_at = now() WHERE user_id = $1",
+                        user_id,
+                    )
+                    await conn.execute(
+                        "DELETE FROM public.pending_vector_cleanups WHERE user_id = $1",
+                        user_id,
+                    )
+            elif result is not None and not result.success:
+                async with transaction(pool) as conn:
+                    await conn.execute(
+                        "UPDATE public.account_deletion_requests SET vector_attempt = vector_attempt + 1 "
+                        "WHERE user_id = $1 AND vector_attempt = $2",
+                        user_id,
+                        vector_attempt,
+                    )
+                return {
+                    "success": False,
+                    "user_id": str(user_id),
+                    "message": "Vector cleanup failed. Retry deletion to check its progress.",
+                }
+            else:
+                return {
+                    "success": False,
+                    "pending": True,
+                    "user_id": str(user_id),
+                    "message": (
+                        "Vector cleanup is still running in the background. "
+                        "Retry deletion shortly to complete account removal."
+                    ),
+                }
 
         phase = "account removal"
         async with transaction(pool) as conn:

@@ -38,6 +38,7 @@ async def test_full_regeneration_redis_enqueue_failure_unlocks_map():
 
     mock_conn = MagicMock()
     mock_conn.execute = AsyncMock()
+    mock_conn.fetchrow = AsyncMock(return_value={"version": 1})
 
     fake_job = MagicMock(id=job_id)
 
@@ -92,6 +93,8 @@ async def test_full_regeneration_atomic_snapshot_and_job_creation():
     mock_redis = MagicMock()
 
     mock_conn = MagicMock()
+    mock_conn.execute = AsyncMock()
+    mock_conn.fetchrow = AsyncMock(return_value={"version": 1})
     fake_job = MagicMock(id=job_id)
 
     service = MindMapBackendService(pool=mock_pool, generator=MagicMock(), redis_pool=mock_redis)

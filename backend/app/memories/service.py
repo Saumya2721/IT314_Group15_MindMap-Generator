@@ -345,7 +345,8 @@ async def gdpr_export(pool, *, user_id: UUID) -> dict:
         "total_memories": len(memories),
         "memories": memories,
         "notice": (
-            "GDPR Article 15 (Right of Access) and Article 20 (Data Portability) export. "
-            "This bundle contains all agent memory records associated with your account."
+            "Agent memory inspector export (partial GDPR Article 15 / Article 20 scope). "
+            "This bundle contains only agent memory records associated with your account; "
+            "mind maps, nodes, uploaded documents, and chat transcripts are excluded."
         ),
     }
