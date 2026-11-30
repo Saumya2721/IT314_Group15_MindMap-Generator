@@ -20,13 +20,16 @@ supabase/
 │   ├── 20261121000000_s3_db3_admin_analytics_views.sql Sprint 3: aggregate-only admin views (no content access)
 │   ├── 20261122000000_s3_db3_seed_asset_types.sql     Sprint 3: widen asset_type to include docx, pptx, url
 │   ├── 20261122000100_s3_be8_pipeline_config.sql      Sprint 3: pipeline_runtime_config table
-│   └── 20261123000000_runtime_contract_repairs.sql    Sprint 3: runtime contract repairs & OCC version checks
+│   ├── 20261123000000_runtime_contract_repairs.sql    Sprint 3: runtime contract repairs & OCC version checks
+│   └── 20261130000000_s3_audit_part1_integrity_and_rls.sql  Part 1 audit: active-account RLS, pending_vector_cleanups, seed-assets MIME types
 ├── manual/
 │   └── drop_legacy_pgvector_column.sql   OPTIONAL, DESTRUCTIVE, never run by the CLI
 ├── tests/database/      pgTAP tests, run with `supabase test db`
 │   ├── 01_schema_integrity.test.sql
 │   ├── 02_row_level_security.test.sql
-│   └── 03_backend_contract.test.sql      replays the backend's real SQL statements
+│   ├── 03_backend_contract.test.sql      replays the backend's real SQL statements
+│   ├── ...                               (04-13: Sprint 2/3 feature, admin, memory, repairs tests)
+│   └── 14_part1_integrity_and_rls.test.sql  active-account RLS, search_maps, vector queue, DOCX/PPTX bucket MIMEs
 └── seed.sql             Local seed (intentionally empty)
 ```
 
@@ -62,7 +65,7 @@ or `pending -> rejected`), and only one full-map job can be active per map.
 
 | Caller | How it connects | RLS |
 |---|---|---|
-| FastAPI backend | `DATABASE_URL` (asyncpg, `postgres` role) and `SUPABASE_SERVICE_ROLE_KEY` (Storage, `/me`) | Bypassed. The backend checks ownership itself (`assert_map_owner`). |
+| FastAPI backend | `DATABASE_URL` (asyncpg, `postgres` role) and `SUPABASE_SERVICE_ROLE_KEY` (Storage, auth verification fallback) | Bypassed. The backend checks ownership itself (`assert_map_owner`). |
 | Logged-in user via Supabase Data API (`authenticated`) | anon key + user JWT | Own profile, own maps/nodes/edges (read-write), own chat, jobs, seed assets and embeddings (read-only). Never `callback_token_hash`. Can only read their own `seed-assets/<user_id>/` files. |
 | Anonymous (`anon`) | anon key | Only maps marked `is_public`, plus their nodes and edges (read-only). |
 | LLM worker | none | No database access. |
@@ -121,6 +124,7 @@ supabase test db        # runs tests/database/*.sql with pgTAP
 * `10_agent_memories`: RLS isolation, user-only access, cascade deletions, and admin zero-SELECT policy on memories.
 * `11_admin_audit_log`: verification of role permissions, admin audit log inserts, and aggregate analytics views.
 * `13_runtime_contract_repairs`: runtime repairs, asset types (docx/pptx/url), and memory timestamps.
+* `14_part1_integrity_and_rls`: active-account `is_active_account()` RLS gating on user tables & `search_maps()`, `pending_vector_cleanups` constraints, and `.docx`/`.pptx` bucket MIME alignment.
 
 ## Environment variables (set in `backend/.env`, never committed)
 
