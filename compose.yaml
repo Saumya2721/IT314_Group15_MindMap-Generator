@@ -5,7 +5,9 @@ services:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes"]
     volumes: ["redis-data:/data"]
-    ports: ["6379:6379"]
+    # Internal Docker network only when local fallback is used; never expose 6379 to host
+    expose:
+      - "6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -18,9 +20,9 @@ services:
       - path: backend/.env
         required: false
     environment:
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-      REDIS_URL: redis://redis:6379/0
+      REDIS_HOST: ${REDIS_HOST:-redis}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       SUPABASE_URL: http://host.docker.internal:54321
       CORS_ORIGINS: http://localhost:5173
       BACKEND_INTERNAL_URL: http://pipeline-backend:8000
@@ -29,7 +31,8 @@ services:
       EXPORT_TIMEOUT_SECONDS: "15.0"
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    ports: ["8000:8000"]
+    # Restrict to loopback so external clients must go through Nginx proxy
+    ports: ["127.0.0.1:8000:8000"]
     networks:
       default:
       worker_config:
@@ -44,9 +47,9 @@ services:
       - path: llm/.env
         required: false
     environment:
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-      REDIS_URL: redis://redis:6379/0
+      REDIS_HOST: ${REDIS_HOST:-redis}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       SUPABASE_URL: http://host.docker.internal:54321
       BACKEND_INTERNAL_URL: http://pipeline-backend:8000
     extra_hosts:

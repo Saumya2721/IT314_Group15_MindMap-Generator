@@ -86,8 +86,15 @@ select is(
 select results_eq(
     $$select public, file_size_limit, allowed_mime_types from storage.buckets where id = 'seed-assets'$$,
     $$values (false, 26214400::bigint,
-              array['application/pdf','image/png','image/jpeg','image/webp']::text[])$$,
-    'seed-assets bucket is private, 25 MB, PDF/PNG/JPEG/WEBP (matches backend/uploads/service.py)'
+              array[
+                  'application/pdf',
+                  'image/png',
+                  'image/jpeg',
+                  'image/webp',
+                  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                  'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+              ]::text[])$$,
+    'seed-assets bucket is private, 25 MB, PDF/PNG/JPEG/WEBP/DOCX/PPTX (matches backend/uploads/service.py)'
 );
 
 -- ---------------------------------------------------------------------
