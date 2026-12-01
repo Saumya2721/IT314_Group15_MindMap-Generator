@@ -124,6 +124,15 @@ async def search_maps(
     }
     order_clause = sort_map.get(sort, "m.updated_at DESC")
 
+    job_lateral_sql = """LEFT JOIN LATERAL (
+               SELECT id, status, progress_percent, job_type
+               FROM public.generation_jobs
+               WHERE map_id = m.id
+                 AND job_type IN ('generate', 'regenerate_full', 'regenerate_node')
+               ORDER BY (status IN ('pending', 'running')) DESC, created_at DESC, id DESC
+               LIMIT 1
+           ) j ON true"""
+
     if offset > 0:
         query_sql = f"""SELECT m.id, m.title, m.description, m.is_public, m.created_at, m.updated_at,
                   COALESCE(nc.cnt, 0)::int AS node_count,
@@ -135,13 +144,7 @@ async def search_maps(
            LEFT JOIN LATERAL (
                SELECT count(*)::int AS cnt FROM public.nodes n WHERE n.map_id = m.id
            ) nc ON true
-           LEFT JOIN LATERAL (
-               SELECT id, status, progress_percent, job_type
-               FROM public.generation_jobs
-               WHERE map_id = m.id
-               ORDER BY created_at DESC
-               LIMIT 1
-           ) j ON true
+           {job_lateral_sql}
            WHERE m.user_id = $1
              AND (m.title ILIKE $2 OR COALESCE(m.description, '') ILIKE $2 OR EXISTS (SELECT 1 FROM public.nodes n WHERE n.map_id = m.id AND n.label ILIKE $2))
            ORDER BY (m.title ILIKE $2) DESC, {order_clause}, m.id DESC
@@ -158,13 +161,7 @@ async def search_maps(
            LEFT JOIN LATERAL (
                SELECT count(*)::int AS cnt FROM public.nodes n WHERE n.map_id = m.id
            ) nc ON true
-           LEFT JOIN LATERAL (
-               SELECT id, status, progress_percent, job_type
-               FROM public.generation_jobs
-               WHERE map_id = m.id
-               ORDER BY created_at DESC
-               LIMIT 1
-           ) j ON true
+           {job_lateral_sql}
            WHERE m.user_id = $1
              AND (m.title ILIKE $2 OR COALESCE(m.description, '') ILIKE $2 OR EXISTS (SELECT 1 FROM public.nodes n WHERE n.map_id = m.id AND n.label ILIKE $2))
            ORDER BY (m.title ILIKE $2) DESC, {order_clause}, m.id DESC
@@ -648,7 +645,8 @@ async def replace_map_graph(
     await conn.execute(
         """
         UPDATE public.generation_jobs
-           SET status = 'failed',
+           SET status = CASE WHEN started_at IS NULL THEN 'rejected' ELSE 'failed' END,
+               progress_percent = CASE WHEN started_at IS NULL THEN 0 ELSE GREATEST(0, LEAST(COALESCE(progress_percent, 0), 99)) END,
                completed_at = now(),
                error_message = 'Job cancelled: graph was replaced by full-map regeneration.'
          WHERE map_id = $1
@@ -1598,7 +1596,8 @@ async def replace_node_branch(
         await conn.execute(
             """
             UPDATE public.generation_jobs
-               SET status = 'failed',
+               SET status = CASE WHEN started_at IS NULL THEN 'rejected' ELSE 'failed' END,
+                   progress_percent = CASE WHEN started_at IS NULL THEN 0 ELSE GREATEST(0, LEAST(COALESCE(progress_percent, 0), 99)) END,
                    completed_at = now(),
                    error_message = 'Job cancelled: target node was removed by concurrent branch replacement.'
              WHERE map_id = $1
@@ -1643,8 +1642,38 @@ async def replace_node_branch(
             return obj.get(key, default)
         return getattr(obj, key, default)
 
-    # Insert newly generated branch nodes (skip target_node_id if already present in new_nodes)
-    branch_nodes_to_insert = [n for n in new_nodes if _val(n, "id") != target_node_id]
+    def _norm_uuid(val: Any) -> UUID | None:
+        if val is None:
+            return None
+        if isinstance(val, UUID):
+            return val
+        try:
+            return UUID(str(val))
+        except (ValueError, TypeError):
+            return None
+
+    # Exclude target node (updated in place) and preserved shared descendants (kept intact with external parents/children)
+    excluded_insert_ids = {target_node_id, *preserved_descendants}
+    branch_nodes_to_insert = [n for n in new_nodes if _norm_uuid(_val(n, "id")) not in excluded_insert_ids]
+
+    candidate_insert_ids = [
+        nid for nid in (_norm_uuid(_val(n, "id")) for n in branch_nodes_to_insert) if nid is not None
+    ]
+    if candidate_insert_ids:
+        existing_collision_rows = await conn.fetch(
+            "SELECT id FROM public.nodes WHERE map_id = $1 AND id = ANY($2::uuid[])",
+            map_id,
+            candidate_insert_ids,
+        )
+        candidate_set = set(candidate_insert_ids)
+        unexpected_ids = {
+            nid for nid in (_norm_uuid(r.get("id")) for r in (existing_collision_rows or [])) if nid in candidate_set
+        }
+        if unexpected_ids:
+            raise ValueError(
+                f"Branch replacement boundary violation: unexpected existing node IDs {sorted(str(x) for x in unexpected_ids)}"
+            )
+
     if branch_nodes_to_insert:
         await conn.executemany(
             """
@@ -1663,7 +1692,9 @@ async def replace_node_branch(
                     _val(n, "pos_y", 0.0),
                     _val(n, "background_color"),
                     _val(n, "text_color"),
-                    _val(n, "node_type", "default"),
+                    "default"
+                    if str(_val(n, "node_type", "default") or "").lower() == "root"
+                    else _val(n, "node_type", "default"),
                     source_job_id,
                     _val(n, "node_data", {}),
                 )
@@ -1672,7 +1703,7 @@ async def replace_node_branch(
         )
 
     # If the generator updated target_node itself (e.g. title or description refinement)
-    target_node_record = next((n for n in new_nodes if _val(n, "id") == target_node_id), None)
+    target_node_record = next((n for n in new_nodes if _norm_uuid(_val(n, "id")) == target_node_id), None)
     if target_node_record:
         await conn.execute(
             """
@@ -1690,24 +1721,46 @@ async def replace_node_branch(
             source_job_id,
         )
 
+    # Reconcile newly generated edges against surviving retained edges (e.g. preserved DAG pairs)
+    retained_pairs: set[tuple[UUID, UUID]] = set()
+    for e in edges:
+        src = _norm_uuid(e.get("source_node_id") or e.get("source"))
+        tgt = _norm_uuid(e.get("target_node_id") or e.get("target"))
+        if not src or not tgt:
+            continue
+        if src == target_node_id or src in safe_to_delete_descendants or tgt in safe_to_delete_descendants:
+            continue
+        retained_pairs.add((src, tgt))
+
+    edges_to_insert = []
+    seen_new_pairs: set[tuple[UUID, UUID]] = set()
+    for edge in new_edges:
+        src = _norm_uuid(_val(edge, "source_node_id") or _val(edge, "source"))
+        tgt = _norm_uuid(_val(edge, "target_node_id") or _val(edge, "target"))
+        if not src or not tgt or src == tgt:
+            continue
+        if (src, tgt) in retained_pairs or (src, tgt) in seen_new_pairs:
+            continue
+        seen_new_pairs.add((src, tgt))
+        edges_to_insert.append(
+            (
+                _val(edge, "id") or uuid4(),
+                map_id,
+                src,
+                tgt,
+                _val(edge, "label"),
+                _val(edge, "edge_data", {}),
+            )
+        )
+
     # Insert newly generated edges
-    if new_edges:
+    if edges_to_insert:
         await conn.executemany(
             """
             INSERT INTO public.edges (id, map_id, source_node_id, target_node_id, label, edge_data)
             VALUES ($1, $2, $3, $4, $5, $6)
             """,
-            [
-                (
-                    _val(e, "id") or uuid4(),
-                    map_id,
-                    _val(e, "source_node_id") or _val(e, "source"),
-                    _val(e, "target_node_id") or _val(e, "target"),
-                    _val(e, "label"),
-                    _val(e, "edge_data", {}),
-                )
-                for e in new_edges
-            ],
+            edges_to_insert,
         )
 
     # Bump map version atomically
