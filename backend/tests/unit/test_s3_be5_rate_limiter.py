@@ -220,13 +220,16 @@ async def test_in_memory_fallback_when_redis_none() -> None:
 
 
 @pytest.mark.asyncio
-async def test_redis_exception_fails_closed() -> None:
+async def test_in_memory_fallback_on_redis_exception() -> None:
     broken_redis = MagicMock()
     broken_redis.eval = AsyncMock(side_effect=RuntimeError("Redis connection dropped"))
     limiter = RedisRateLimiter({"chat": (2, 60)})
-    with pytest.raises(HTTPException) as exc_info:
-        await limiter.is_allowed(uuid4(), api="chat", redis=broken_redis)
-    assert exc_info.value.status_code == 503
+    user_id = uuid4()
+
+    # Gracefully falls back to in-memory sliding window when Redis raises (NFR-07)
+    assert (await limiter.is_allowed(user_id, api="chat", redis=broken_redis))[0] is True
+    assert (await limiter.is_allowed(user_id, api="chat", redis=broken_redis))[0] is True
+    assert (await limiter.is_allowed(user_id, api="chat", redis=broken_redis))[0] is False
 
 
 def test_rate_limiter_sync_in_memory() -> None:

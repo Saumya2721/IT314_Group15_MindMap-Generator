@@ -216,6 +216,7 @@ def test_node_regeneration_intake_202():
     mock_conn.transaction.return_value.__aenter__.return_value = mock_conn
     mock_conn.fetchrow = AsyncMock(side_effect=mock_conn_fetchrow)
     mock_conn.fetchval = AsyncMock(return_value=uuid.uuid4())
+    mock_conn.fetch = AsyncMock(return_value=[])
     mock_conn.execute = AsyncMock()
 
     main.app.dependency_overrides[current_user_id] = lambda: fake_uid
@@ -585,8 +586,8 @@ async def test_late_fail_on_completed_job_returns_409():
         main.app.state.pool = orig_pool
 
 
-def test_unified_routes_fail_503_when_redis_unavailable():
-    """Verify quick-generate and generate endpoints fail with 503 when Redis is unavailable rather than using disparate fallback."""
+def test_generate_route_fails_503_when_redis_unavailable():
+    """Verify generate endpoint fails closed with 503 when Redis is unavailable."""
     client = TestClient(main.app)
     fake_uid = uuid.uuid4()
     map_id = uuid.uuid4()
@@ -603,10 +604,9 @@ def test_unified_routes_fail_503_when_redis_unavailable():
     main.app.dependency_overrides[current_user_id] = lambda: fake_uid
 
     try:
-        # 1. quick-generate without Redis -> 503
+        # 1. Legacy quick-generate endpoint retired -> 404/405
         resp1 = client.post("/api/maps/quick-generate", json={"topic": "Quantum Computing"})
-        assert resp1.status_code == 503
-        assert "Redis connection is required" in resp1.json()["detail"]
+        assert resp1.status_code in (404, 405)
 
         # 2. generate without Redis -> 503
         resp2 = client.post(
@@ -740,50 +740,6 @@ def test_generate_queue_failure_triggers_storage_cleanup_and_job_rejection():
         main.app.state.pool = orig_pool
         main.app.state.redis_pool = orig_redis
         core.supabase.admin.storage.from_ = orig_from
-
-
-def test_quick_generate_enqueue_failure_triggers_job_rejection():
-    """Verify that if Redis enqueue throws an exception during quick_generate:
-    1. DB generation job is transitioned to 'rejected' (chk_generation_job_lifecycle compliant).
-    2. Endpoint returns 503 instead of leaving job permanently pending.
-    """
-    from unittest.mock import patch
-
-    client = TestClient(main.app)
-    fake_uid = uuid.uuid4()
-
-    mock_pool = _build_test_pool()
-    mock_redis = MagicMock()
-    mock_redis.eval = AsyncMock(return_value=[1, 0])
-
-    orig_pool = getattr(main.app.state, "pool", None)
-    orig_redis = getattr(main.app.state, "redis_pool", None)
-    main.app.state.pool = mock_pool
-    main.app.state.redis_pool = mock_redis
-
-    main.app.dependency_overrides[current_user_id] = lambda: fake_uid
-
-    try:
-        with patch(
-            "maps.routes.enqueue_generation_job",
-            new_callable=AsyncMock,
-            side_effect=RuntimeError("Redis connection dropped"),
-        ):
-            resp = client.post("/api/maps/quick-generate", json={"topic": "Distributed Systems"})
-            assert resp.status_code == 503
-            assert "Failed to enqueue generation job" in resp.json()["detail"]
-
-            # Verify compensating DB execution
-            execute_calls = mock_pool.execute.call_args_list
-            assert len(execute_calls) >= 1
-            query, *params = execute_calls[-1][0]
-            assert "status = 'rejected'" in query
-            assert "completed_at = now()" in query
-            assert "started_at IS NULL" in query
-    finally:
-        main.app.dependency_overrides.pop(current_user_id, None)
-        main.app.state.pool = orig_pool
-        main.app.state.redis_pool = orig_redis
 
 
 def test_internal_job_status_check_endpoint():

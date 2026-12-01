@@ -111,8 +111,12 @@ class RedisRateLimiter:
                 retry_after = int(res[1])
                 return allowed, retry_after
             except Exception as exc:
-                logger.warning("Redis rate limiter unavailable for %s", api, exc_info=True)
-                raise HTTPException(503, "Rate limiting is temporarily unavailable.") from exc
+                logger.warning(
+                    "Redis rate limiter unavailable for %s; falling back to in-memory sliding window: %s",
+                    api,
+                    exc,
+                )
+                # Fall through to step 2 in-memory sliding window fallback (NFR-07)
 
         # 2. In-memory sliding window fallback (NFR-07)
         now_mono = time.monotonic()

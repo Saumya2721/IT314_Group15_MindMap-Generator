@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from urllib.parse import urlsplit
 
 try:
     from arq import create_pool
@@ -16,6 +17,20 @@ except ImportError:
 from core.config import settings
 
 logger = logging.getLogger(__name__)
+
+
+def _redact_redis_url(redis_url: str) -> str:
+    """Return a log-safe Redis endpoint string containing scheme, host, port, and TLS only."""
+    try:
+        parts = urlsplit(redis_url)
+        scheme = parts.scheme or "redis"
+        host = parts.hostname or "unknown"
+        host_fmt = f"[{host}]" if ":" in host else host
+        port_part = f":{parts.port}" if parts.port else ""
+        tls_label = "tls" if scheme == "rediss" else "plain"
+        return f"{scheme}://{host_fmt}{port_part} ({tls_label})"
+    except Exception:
+        return "<redacted-redis-url>"
 
 
 def _build_robust_redis_settings(redis_url: str) -> RedisSettings:
@@ -51,15 +66,16 @@ async def create_redis_pool(redis_url: str | None = None) -> ArqRedis | None:
     if create_pool is None:
         logger.warning("arq library not installed; Redis queue disabled.")
         return None
+    safe_target = _redact_redis_url(url)
     try:
         pool = await create_pool(_build_robust_redis_settings(url))
-        logger.info("Successfully connected to Redis at %s", url)
+        logger.info("Successfully connected to Redis at %s", safe_target)
         return pool
     except Exception as exc:
         logger.warning(
             "Could not connect to Redis at %s: %s. "
             "Generation requests will return 503 Service Unavailable until Redis is connected.",
-            url,
+            safe_target,
             exc,
         )
         return None

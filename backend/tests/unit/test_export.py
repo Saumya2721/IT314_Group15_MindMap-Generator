@@ -104,6 +104,27 @@ def test_build_full_graph_svg_themes():
     assert 'fill="#18181b"' in svg_dark
 
 
+def test_build_full_graph_svg_sanitizes_malicious_colors():
+    nodes = [
+        {
+            "id": uuid4(),
+            "label": '<script>alert("xss")</script>',
+            "pos_x": 10.0,
+            "pos_y": 20.0,
+            "width": 180.0,
+            "height": 60.0,
+            "background_color": 'red" onload="alert(1)',
+            "text_color": '"><script>alert(2)</script><text fill="',
+        }
+    ]
+    svg = build_full_graph_svg(nodes, [], theme="light")
+    assert 'onload="alert(1)"' not in svg
+    assert "<script>" not in svg
+    assert "&lt;script&gt;" in svg
+    assert 'fill="#ffffff"' in svg
+    assert 'fill="#18181b"' in svg
+
+
 # ------------------------------------------------------------------ Export Route Tests
 
 

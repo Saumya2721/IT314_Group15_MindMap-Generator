@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
+import re
 from typing import Any
 
 import httpx
@@ -138,23 +139,31 @@ def build_full_graph_svg(
         nw = float(node.get("width") or 180.0)
         nh = float(node.get("height") or 60.0)
 
-        fill = node.get("background_color") or default_node_fill
-        text_color = node.get("text_color") or default_node_text
+        raw_fill = str(node.get("background_color") or "").strip()
+        raw_text = str(node.get("text_color") or "").strip()
+        hex_re = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+
+        fill = raw_fill if hex_re.match(raw_fill) else default_node_fill
+        text_color = raw_text if hex_re.match(raw_text) else default_node_text
         border = default_node_border
+
+        safe_fill = html.escape(fill, quote=True)
+        safe_text = html.escape(text_color, quote=True)
+        safe_border = html.escape(border, quote=True)
 
         label = str(node.get("label") or "Untitled").strip()
         safe_label = html.escape(label)
 
         svg_parts.append(
             f'  <rect x="{nx:.1f}" y="{ny:.1f}" width="{nw:.1f}" height="{nh:.1f}" '
-            f'rx="8" ry="8" fill="{fill}" stroke="{border}" stroke-width="1.5" />'
+            f'rx="8" ry="8" fill="{safe_fill}" stroke="{safe_border}" stroke-width="1.5" />'
         )
 
         center_x = nx + (nw / 2.0)
         center_y = ny + (nh / 2.0) + 4.0
         svg_parts.append(
             f'  <text x="{center_x:.1f}" y="{center_y:.1f}" text-anchor="middle" '
-            f'font-size="14" font-weight="500" fill="{text_color}" '
+            f'font-size="14" font-weight="500" fill="{safe_text}" '
             f'font-family="system-ui, -apple-system, sans-serif">{safe_label}</text>'
         )
 
