@@ -431,4 +431,5 @@ async def test_r10_create_redis_pool_redacts_credentials_from_logs(caplog):
 
     joined = "\n".join(r.getMessage() for r in caplog.records)
     assert "super-secret-upstash-password" not in joined
-    assert "rediss://***:***" in joined
+    assert "rediss://" in joined
+    assert "(tls)" in joined
