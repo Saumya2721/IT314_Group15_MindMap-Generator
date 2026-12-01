@@ -162,3 +162,57 @@ def test_validate_branch_draft_rejects_ancestor_labels_as_nodes():
             ancestor_labels=["Read Only Ancestor"],
         )
     assert "ancestors are read-only" in str(exc.value)
+
+
+def test_downstream_cycle_rejected_and_dag_diamond_accepted():
+    cyclic_payload = {
+        "nodes": [
+            {"id": "R", "label": "Root"},
+            {"id": "A", "label": "Branch A"},
+            {"id": "B", "label": "Branch B"},
+        ],
+        "edges": [
+            {"source": "R", "target": "A"},
+            {"source": "A", "target": "B"},
+            {"source": "B", "target": "A"},
+        ],
+    }
+    with pytest.raises(ValidationFailure) as exc_info:
+        validate_draft(cyclic_payload)
+    assert "cycle" in str(exc_info.value).lower()
+
+    disconnected_cyclic = {
+        "nodes": [
+            {"id": "R", "label": "Root"},
+            {"id": "A", "label": "Branch A"},
+            {"id": "B", "label": "Cycle 1"},
+            {"id": "C", "label": "Cycle 2"},
+        ],
+        "edges": [
+            {"source": "R", "target": "A"},
+            {"source": "B", "target": "C"},
+            {"source": "C", "target": "B"},
+        ],
+    }
+    with pytest.raises(ValidationFailure):
+        validate_draft(disconnected_cyclic)
+
+    diamond_payload = {
+        "nodes": [
+            {"id": "R", "label": "Root"},
+            {"id": "A", "label": "Branch A"},
+            {"id": "B", "label": "Branch B"},
+            {"id": "S", "label": "Shared Node"},
+            {"id": "T", "label": "Shared Tail"},
+        ],
+        "edges": [
+            {"source": "R", "target": "A"},
+            {"source": "R", "target": "B"},
+            {"source": "A", "target": "S"},
+            {"source": "B", "target": "S"},
+            {"source": "S", "target": "T"},
+        ],
+    }
+    draft = validate_draft(diamond_payload)
+    assert len(draft.nodes) == 5
+    assert len(draft.edges) == 5

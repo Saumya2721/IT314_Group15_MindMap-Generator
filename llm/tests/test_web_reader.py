@@ -231,3 +231,19 @@ def test_tool_registry_includes_web_page_reader():
     assert "web_page_reader" in registry
     tool = registry["web_page_reader"]
     assert tool.spec.name == "web_page_reader"
+
+
+def test_r22_html_to_markdown_preserves_inline_tags_and_tails_in_p_and_div():
+    sample_html = """
+    <html>
+      <body>
+        <p>Start <strong>bold <em>italic</em></strong> middle <a href="https://example.com">link</a> end.</p>
+        <div>Before <span>inline span</span><p>Nested paragraph</p>After <b>bold</b> tail.</div>
+      </body>
+    </html>
+    """
+    md, _ = html_to_markdown(sample_html)
+    assert "Start bold italic middle link end." in md
+    assert "Before inline span" in md
+    assert "Nested paragraph" in md
+    assert "After bold tail." in md

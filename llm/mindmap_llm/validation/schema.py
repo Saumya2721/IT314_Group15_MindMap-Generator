@@ -24,6 +24,7 @@ EdgeRecord — the worker never inserts these anywhere itself.
 from __future__ import annotations
 
 import re
+from collections import deque
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID, uuid4
@@ -139,20 +140,18 @@ def _validate_edges_reference_existing_nodes(nodes: list[_DraftNode], edges: lis
 
 
 def _validate_single_root(nodes: list[_DraftNode], edges: list[_DraftEdge]) -> list[str]:
-    """DR-02: exactly one central/root node. There is no is_root column
-    in the schema, so "root" is structural: the one node with no
-    incoming edges, from which every other node is reachable."""
+    """DR-02: exactly one central/root node, directed reachability, and acyclic DAG."""
     if not nodes:
         return []
     ids = [n.id for n in nodes]
+    id_set = set(ids)
     incoming: dict[str, int] = {i: 0 for i in ids}
-    adjacency: dict[str, list[str]] = {i: [] for i in ids}
+    outgoing: dict[str, list[str]] = {i: [] for i in ids}
     for e in edges:
         if e.target in incoming:
             incoming[e.target] += 1
-        if e.source in adjacency and e.target in adjacency:
-            adjacency[e.source].append(e.target)
-            adjacency[e.target].append(e.source)
+        if e.source in outgoing and e.target in id_set:
+            outgoing[e.source].append(e.target)
 
     roots = [i for i, count in incoming.items() if count == 0]
     errors: list[str] = []
@@ -164,15 +163,34 @@ def _validate_single_root(nodes: list[_DraftNode], edges: list[_DraftEdge]) -> l
         return errors
 
     root = roots[0]
+
+    # Kahn's topological sort detects directed cycles even downstream of a single root
+    kahn_in = dict(incoming)
+    kahn_q: deque[str] = deque([root])
+    visited_topo = 0
+    while kahn_q:
+        cur = kahn_q.popleft()
+        visited_topo += 1
+        for nxt in outgoing.get(cur, []):
+            kahn_in[nxt] -= 1
+            if kahn_in[nxt] == 0:
+                kahn_q.append(nxt)
+    if visited_topo != len(id_set):
+        errors.append("Cycle detected in mind map graph — relationships must form an acyclic DAG")
+        return errors
+
+    # Directed BFS verifies every non-root node is reachable along directed edges from root
     visited: set[str] = set()
-    stack = [root]
-    while stack:
-        cur = stack.pop()
+    bfs_q: deque[str] = deque([root])
+    while bfs_q:
+        cur = bfs_q.popleft()
         if cur in visited:
             continue
         visited.add(cur)
-        stack.extend(adjacency.get(cur, []))
-    unreachable = set(ids) - visited
+        for nxt in outgoing.get(cur, []):
+            if nxt not in visited:
+                bfs_q.append(nxt)
+    unreachable = id_set - visited
     if unreachable:
         errors.append(f"Nodes {sorted(unreachable)} are disconnected from the root {root!r}")
     return errors
