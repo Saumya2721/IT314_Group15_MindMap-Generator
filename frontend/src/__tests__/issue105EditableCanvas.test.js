@@ -300,7 +300,7 @@ describe('Issue #105: Canvas State Reducer & Editing Operations', () => {
   })
 
   describe('Adding Child Nodes (ADD_CHILD_NODE)', () => {
-    it('creates child node with calculated offset to the right and connects parent edge', () => {
+    it('creates child node below parent in top-to-bottom tree layout and connects parent edge', () => {
       const state = canvasReducer(baseState, {
         type: 'ADD_CHILD_NODE',
         payload: { parentId: 'b1', label: 'Rollup Engine' },
@@ -310,8 +310,10 @@ describe('Issue #105: Canvas State Reducer & Editing Operations', () => {
       const newNode = state.nodes[3]
       expect(newNode.label).toBe('Rollup Engine')
       expect(newNode.node_type).toBe('concept')
-      // Parent pos_x is 380; child should be 380 + 280 = 660
-      expect(newNode.pos_x).toBe(660)
+      // Parent b1 is at (380, 150) and already has child c1 at x=660;
+      // child should be placed below b1 (150 + 200 = 350) and right of c1 (660 + 300 = 960)
+      expect(newNode.pos_y).toBe(350)
+      expect(newNode.pos_x).toBe(960)
 
       // Edge from b1 -> new node must exist
       expect(state.edges).toHaveLength(3)
@@ -339,8 +341,8 @@ describe('Issue #105: Canvas State Reducer & Editing Operations', () => {
   })
 
   describe('Adding Sibling Nodes (ADD_SIBLING_NODE)', () => {
-    it('creates sibling node below reference node sharing the same parent', () => {
-      // c1 is a child of b1. Adding sibling to c1 should connect to b1.
+    it('creates sibling node on same vertical tier to the right of reference node', () => {
+      // c1 is a child of b1 at (660, 120). Adding sibling to c1 should connect to b1.
       const state = canvasReducer(baseState, {
         type: 'ADD_SIBLING_NODE',
         payload: { refId: 'c1', label: 'Webpack Dev Server' },
@@ -349,7 +351,8 @@ describe('Issue #105: Canvas State Reducer & Editing Operations', () => {
       expect(state.nodes).toHaveLength(4)
       const siblingNode = state.nodes[3]
       expect(siblingNode.label).toBe('Webpack Dev Server')
-      expect(siblingNode.pos_x).toBe(660) // Same horizontal track as c1
+      expect(siblingNode.pos_y).toBe(120) // Same vertical tier as c1
+      expect(siblingNode.pos_x).toBe(960) // Offset right of c1 (660 + 300)
 
       // Edge from b1 to siblingNode must be created
       const siblingEdge = state.edges.find(

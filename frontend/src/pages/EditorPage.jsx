@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { mindMapService } from '../services/mindMapService'
 import { EditorWorkspace } from '../components/canvas/EditorWorkspace'
@@ -20,6 +20,7 @@ export default function EditorPage() {
   const [rawEdges, setRawEdges] = useState([])
   const [initialViewport, setInitialViewport] = useState(null)
   const [mapVersion, setMapVersion] = useState(null)
+  const hasUnsavedChangesRef = useRef(false)
   const [isLoading, setIsLoading] = useState(true)
 
   // Regeneration & Job Polling State
@@ -86,11 +87,13 @@ export default function EditorPage() {
   useEffect(() => {
     if (!mapId) return
     const handleFocus = async () => {
-      if (isRegenerating || isLoading) return
+      if (isRegenerating || isLoading || hasUnsavedChangesRef.current) return
       try {
         const latestMeta = await mindMapService.getMapById(mapId)
+        if (hasUnsavedChangesRef.current) return
         if (latestMeta?.version && mapVersion && latestMeta.version > mapVersion) {
           const graphData = await mindMapService.getMapGraph(mapId)
+          if (hasUnsavedChangesRef.current) return
           if (graphData?.nodes) {
             setGraphNodes(graphData.nodes)
             setRawEdges(graphData.edges || [])
@@ -133,6 +136,11 @@ export default function EditorPage() {
       }
       setGraphNodes(graphData?.nodes || [])
       setRawEdges(graphData?.edges || [])
+      const nextVersion = graphData?.version ?? mapData?.version
+      if (nextVersion != null) {
+        setMapVersion(nextVersion)
+      }
+      hasUnsavedChangesRef.current = false
       setIsRegenerating(false)
       setActiveJobId(null)
       showToast('Topological synthesis complete. Workspace ready.')
@@ -161,7 +169,7 @@ export default function EditorPage() {
   const handleRegenerationCancel = useCallback(() => {
     setIsRegenerating(false)
     setActiveJobId(null)
-    showToast('Regeneration stopped. Existing mind map preserved.')
+    showToast('Regeneration cancelled. Existing mind map preserved.')
   }, [showToast])
 
   // Loading skeleton
@@ -218,6 +226,9 @@ export default function EditorPage() {
       initialVersion={mapVersion}
       onTitleChange={setMapTitle}
       onBack={() => navigate('/dashboard')}
+      onDirtyChange={(dirty) => {
+        hasUnsavedChangesRef.current = dirty
+      }}
       onRegenerate={handleRegenerate}
       onViewportChange={handleViewportChange}
       toastMessage={toastMessage}

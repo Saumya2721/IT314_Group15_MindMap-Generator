@@ -45,25 +45,56 @@ export function MindMapProvider({ children }) {
   const [searchLoading, setSearchLoading] = useState(false)
   const [searchError, setSearchError] = useState(null)
 
-  const fetchMaps = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const data = await mindMapService.getMaps()
-      const currentBookmarks = new Set(getStoredBookmarks())
-      const mapped = data.map((m) => ({
-        ...m,
-        bookmarked: currentBookmarks.has(m.id),
-      }))
-      setMaps(mapped)
-      return mapped
-    } catch (err) {
-      setError(err.message || 'Failed to load maps')
+  const MAPS_PAGE_SIZE = 20
+  const [hasMoreMaps, setHasMoreMaps] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
+
+  const fetchMaps = useCallback(
+    async ({ limit = MAPS_PAGE_SIZE, offset = 0, append = false } = {}) => {
+      if (append) {
+        setLoadingMore(true)
+      } else {
+        setLoading(true)
+      }
+      setError(null)
+      try {
+        const data = await mindMapService.getMaps({ limit, offset })
+        const currentBookmarks = new Set(getStoredBookmarks())
+        const mapped = data.map((m) => ({
+          ...m,
+          bookmarked: currentBookmarks.has(m.id),
+        }))
+        setHasMoreMaps(data.length >= limit)
+        if (append) {
+          setMaps((prev) => {
+            const seen = new Set(prev.map((m) => m.id))
+            const additions = mapped.filter((m) => !seen.has(m.id))
+            return [...prev, ...additions]
+          })
+        } else {
+          setMaps(mapped)
+        }
+        return mapped
+      } catch (err) {
+        setError(err.message || 'Failed to load maps')
+        return []
+      } finally {
+        if (append) {
+          setLoadingMore(false)
+        } else {
+          setLoading(false)
+        }
+      }
+    },
+    [],
+  )
+
+  const loadMoreMaps = useCallback(async () => {
+    if (loading || loadingMore || !hasMoreMaps) {
       return []
-    } finally {
-      setLoading(false)
     }
-  }, [])
+    return fetchMaps({ limit: MAPS_PAGE_SIZE, offset: maps.length, append: true })
+  }, [fetchMaps, hasMoreMaps, loading, loadingMore, maps.length])
 
   const searchMindMaps = useCallback(async (q, limit = 20) => {
     const trimmed = (q || '').trim()
@@ -178,12 +209,15 @@ export function MindMapProvider({ children }) {
     <MindMapContext.Provider
       value={{
         maps,
+        hasMoreMaps,
+        loadingMore,
         activeMap,
         draftMap,
         setDraftMap,
         loading,
         error,
         fetchMaps,
+        loadMoreMaps,
         createMap,
         updateMap,
         deleteMap,
