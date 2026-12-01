@@ -83,27 +83,23 @@ describe('Sprint 2 Remediation: mindMapService & OCC', () => {
     expect(direct.id).toBe('node-root')
   })
 
-  it('F5: Editor persistence blocks graph update when expected_version is unavailable', async () => {
-    const patchSpy = vi.spyOn(apiClient, 'patch')
+  it('cancelJob posts to /maps/{mapId}/jobs/{jobId}/cancel with delete_empty_draft payload', async () => {
+    const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValueOnce({
+      ok: true,
+      data: {
+        job_id: 'job-789',
+        map_id: 'map-123',
+        status: 'rejected',
+        cancelled: true,
+        deleted_draft: true,
+      },
+    })
 
-    let saveBlocked = false
-    const mapVersion = null
-    try {
-      if (mapVersion === null) {
-        throw new Error('Graph version unavailable for optimistic lock')
-      }
-      await mindMapService.updateMapGraph('map-123', {
-        nodes: [{ id: 'n1' }],
-        edges: [],
-        expected_version: mapVersion,
-      })
-    } catch (err) {
-      saveBlocked = true
-      expect(err.message).toContain('Graph version unavailable')
-    }
-
-    expect(saveBlocked).toBe(true)
-    expect(patchSpy).not.toHaveBeenCalled()
+    const res = await mindMapService.cancelJob('map-123', 'job-789', { delete_empty_draft: true })
+    expect(postSpy).toHaveBeenCalledWith('/api/maps/map-123/jobs/job-789/cancel', {
+      delete_empty_draft: true,
+    })
+    expect(res.cancelled).toBe(true)
   })
 
   it('R9: parseSourceEntry correctly parses URLs containing closing parentheses', () => {

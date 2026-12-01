@@ -3,11 +3,18 @@ import { formatRelativeTime } from '../utils/formatters'
 
 export const mindMapService = {
   /**
-   * Fetch all mind maps belonging to the authenticated user
+   * Fetch mind maps belonging to the authenticated user (paginated)
    * Endpoint: GET /api/maps
    */
-  async getMaps() {
-    const res = await apiClient.get('/api/maps')
+  async getMaps({ limit = 20, offset = 0, sort } = {}) {
+    const params = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+    })
+    if (sort) {
+      params.set('sort', sort)
+    }
+    const res = await apiClient.get(`/api/maps?${params.toString()}`)
     if (!res.ok) {
       throw new Error(res.error || 'Failed to fetch mind maps')
     }
@@ -106,36 +113,6 @@ export const mindMapService = {
   },
 
   /**
-   * Direct quick generation (synchronous or queued)
-   * Endpoint: POST /api/maps/quick-generate
-   */
-  async quickGenerate({
-    topic,
-    ideas,
-    detail_level = 'overview',
-    purpose = 'general',
-    map_id = null,
-    seed_url = null,
-    seedUrl = null,
-  }) {
-    const effectiveSeedUrl = (seed_url || seedUrl || '').trim() || undefined
-    const payload = {
-      topic: topic?.trim() || undefined,
-      ideas: ideas?.trim() || undefined,
-      detail_level,
-      purpose,
-      map_id: map_id || undefined,
-      ...(effectiveSeedUrl ? { seed_url: effectiveSeedUrl } : {}),
-    }
-
-    const res = await apiClient.post('/api/maps/quick-generate', payload)
-    if (!res.ok) {
-      throw new Error(res.error || 'Failed to generate mind map')
-    }
-    return res.data
-  },
-
-  /**
    * Multipart/form-data generation supporting text + file uploads + seed URL (S3-FE4)
    * Endpoint: POST /api/maps/{map_id}/generate
    */
@@ -185,6 +162,21 @@ export const mindMapService = {
     const res = await apiClient.get(`/api/maps/${mapId}/jobs/${jobId}`)
     if (!res.ok) {
       throw new Error(res.error || 'Failed to check job progress')
+    }
+    return res.data
+  },
+
+  /**
+   * Cancel an active generation or regeneration job on the server
+   * Endpoint: POST /api/maps/{map_id}/jobs/{job_id}/cancel
+   */
+  async cancelJob(mapId, jobId, { deleteEmptyDraft, delete_empty_draft } = {}) {
+    const shouldDeleteDraft = Boolean(deleteEmptyDraft ?? delete_empty_draft ?? false)
+    const res = await apiClient.post(`/api/maps/${mapId}/jobs/${jobId}/cancel`, {
+      delete_empty_draft: shouldDeleteDraft,
+    })
+    if (!res.ok) {
+      throw new Error(res.error || 'Failed to cancel generation job')
     }
     return res.data
   },

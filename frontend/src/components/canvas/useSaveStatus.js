@@ -23,6 +23,8 @@ export const SAVE_AUTOSAVE_DEBOUNCE_MS = 300
 export function useSaveStatus(saveFn, { debounceMs = SAVE_AUTOSAVE_DEBOUNCE_MS } = {}) {
   const [status, setStatus] = useState(SAVE_STATUS.SAVED)
   const [error, setError] = useState(null)
+  const statusRef = useRef(status)
+  statusRef.current = status
   const pendingTimerRef = useRef(null)
   const saveFnRef = useRef(saveFn)
 
@@ -54,12 +56,21 @@ export function useSaveStatus(saveFn, { debounceMs = SAVE_AUTOSAVE_DEBOUNCE_MS }
 
   const scheduleSave = useCallback(() => {
     clearPendingTimer()
+    statusRef.current = SAVE_STATUS.SAVING
     setStatus(SAVE_STATUS.SAVING)
     pendingTimerRef.current = setTimeout(() => {
       pendingTimerRef.current = null
       void runSave()
     }, debounceMs)
   }, [clearPendingTimer, debounceMs, runSave])
+
+  const hasPendingSave = useCallback(
+    () =>
+      pendingTimerRef.current !== null ||
+      statusRef.current === SAVE_STATUS.SAVING ||
+      statusRef.current === SAVE_STATUS.ERROR,
+    [],
+  )
 
   const flushSave = useCallback(() => {
     clearPendingTimer()
@@ -78,7 +89,7 @@ export function useSaveStatus(saveFn, { debounceMs = SAVE_AUTOSAVE_DEBOUNCE_MS }
     [clearPendingTimer],
   )
 
-  return { status, error, scheduleSave, flushSave, retry, runSave }
+  return { status, error, scheduleSave, flushSave, retry, runSave, hasPendingSave }
 }
 
 export default useSaveStatus

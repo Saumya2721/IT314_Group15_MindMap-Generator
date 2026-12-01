@@ -97,6 +97,7 @@ export function EditorWorkspace({
   onTitleChange = null,
   onTitleBlur = null,
   onBack = null,
+  onDirtyChange = null,
   onRegenerate = null,
   onViewportChange = null,
   toastMessage = '',
@@ -174,17 +175,26 @@ export function EditorWorkspace({
       })
   }, [mapId, initialVersion])
 
+  const latestGraphRef = useRef({ nodes: canvas.nodes, edges: canvas.edges })
+  latestGraphRef.current = { nodes: canvas.nodes, edges: canvas.edges }
+  const lastSaveSucceededRef = useRef(true)
+  const saveToastSetRef = useRef(false)
+
   const persistCurrentState = useCallback(async () => {
     if (!mapId) return
+    saveToastSetRef.current = false
     const promises = []
     if (mapTitle && mapTitle.trim()) {
       promises.push(updateMap(mapId, { title: mapTitle.trim() }))
     }
     if (hasUserEditedRef.current && canvas.nodes.length > 0) {
+      const nodesSnapshot = canvas.nodes
+      const edgesSnapshot = canvas.edges
       if (mapVersionRef.current === null && versionPromiseRef.current) {
         await versionPromiseRef.current
       }
       if (mapVersionRef.current === null) {
+        saveToastSetRef.current = true
         setLocalToast(
           'Unable to determine graph version. Save paused to prevent overwriting changes.',
         )
@@ -193,13 +203,20 @@ export function EditorWorkspace({
       promises.push(
         mindMapService
           .updateMapGraph(mapId, {
-            nodes: canvas.nodes,
-            edges: canvas.edges,
+            nodes: nodesSnapshot,
+            edges: edgesSnapshot,
             expected_version: mapVersionRef.current,
           })
           .then((res) => {
             if (res?.version !== undefined) {
               mapVersionRef.current = res.version
+            }
+            if (
+              latestGraphRef.current.nodes === nodesSnapshot &&
+              latestGraphRef.current.edges === edgesSnapshot
+            ) {
+              hasUserEditedRef.current = false
+              onDirtyChange?.(false)
             }
           })
           .catch((err) => {
@@ -211,6 +228,7 @@ export function EditorWorkspace({
               err?.detail?.error === 'OptimisticLockConflict' ||
               err?.error === 'OptimisticLockConflict'
             if (isConflict) {
+              saveToastSetRef.current = true
               setLocalToast('Conflict: Mind map was modified concurrently. Please reload to sync.')
             }
             throw err
@@ -218,10 +236,16 @@ export function EditorWorkspace({
       )
     }
     await Promise.all(promises)
-  }, [mapId, mapTitle, updateMap, canvas.nodes, canvas.edges])
+  }, [mapId, mapTitle, updateMap, canvas.nodes, canvas.edges, onDirtyChange])
+
+  const persistWithTracking = useCallback(async () => {
+    lastSaveSucceededRef.current = false
+    await persistCurrentState()
+    lastSaveSucceededRef.current = true
+  }, [persistCurrentState])
 
   // S2-FE5 / US-08: autosave status machine for the editor header
-  const autosave = useSaveStatus(persistCurrentState, { debounceMs: 400 })
+  const autosave = useSaveStatus(persistWithTracking, { debounceMs: 400 })
   const { scheduleSave } = autosave
   const saveStatus = autosave.status
 
@@ -234,8 +258,9 @@ export function EditorWorkspace({
   // S2-FE5 / US-08: autosave node positions/viewport on graph change
   useEffect(() => {
     if (!mapId || canvas.nodes.length === 0 || !hasUserEditedRef.current) return
+    onDirtyChange?.(true)
     scheduleSave()
-  }, [canvas.nodes, canvas.edges, mapId, scheduleSave])
+  }, [canvas.nodes, canvas.edges, mapId, scheduleSave, onDirtyChange])
 
   // S2-FE5 / US-08: autosave viewport changes (debounced 500ms inside hook)
   const handleViewportChange = useCallback(
@@ -251,8 +276,12 @@ export function EditorWorkspace({
     if (initialNodes && initialNodes.length > 0) {
       setGraphData({ nodes: initialNodes, edges: initialEdges || [] })
       hasUserEditedRef.current = false
+      if (initialVersion !== null && initialVersion !== undefined) {
+        mapVersionRef.current = initialVersion
+      }
+      onDirtyChange?.(false)
     }
-  }, [initialNodes, initialEdges, setGraphData])
+  }, [initialNodes, initialEdges, initialVersion, setGraphData, onDirtyChange])
 
   // Sync initialTitle
   useEffect(() => {
@@ -905,6 +934,19 @@ export function EditorWorkspace({
     canvas.clearSelectedNode()
   }, [canvas])
 
+  const handleBack = useCallback(async () => {
+    if (hasUserEditedRef.current || autosave.hasPendingSave()) {
+      await autosave.flushSave()
+      if (!lastSaveSucceededRef.current || hasUserEditedRef.current) {
+        if (!saveToastSetRef.current) {
+          displayToast('Unable to save latest changes. Please retry before leaving.')
+        }
+        return
+      }
+    }
+    onBack?.()
+  }, [autosave, displayToast, onBack])
+
   const activeToast = toastMessage || localToast
 
   return (
@@ -914,7 +956,7 @@ export function EditorWorkspace({
         title={mapTitle}
         onTitleChange={handleTitleChangeInternal}
         onTitleBlur={handleTitleBlurInternal}
-        onBack={onBack}
+        onBack={onBack ? handleBack : null}
         onShare={handleShare}
         onExport={handleExport}
         onRegenerate={onRegenerate ? () => setShowRegenModal(true) : undefined}

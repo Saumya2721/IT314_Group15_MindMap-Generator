@@ -23,7 +23,7 @@ export const INITIAL_CANVAS_STATE = {
 }
 
 /**
- * Helper to compute sensible child position to the right of parent.
+ * Helper to compute sensible child position below parent (Top-to-Bottom tree layout).
  */
 function calculateChildPosition(parentNode, existingNodes = [], edges = []) {
   const parentX = Number(parentNode?.pos_x) || 80
@@ -39,20 +39,20 @@ function calculateChildPosition(parentNode, existingNodes = [], edges = []) {
 
   const childNodes = existingNodes.filter((n) => childIds.has(String(n.id)))
 
-  const posX = parentX + 280
-  let posY = parentY
+  const posY = parentY + 200
+  let posX = parentX
 
   if (childNodes.length > 0) {
-    // Place below the lowest existing child
-    const maxY = Math.max(...childNodes.map((n) => Number(n.pos_y) || parentY))
-    posY = maxY + 110
+    // Place to the right of the rightmost existing child without overlapping 260px cards
+    const maxX = Math.max(...childNodes.map((n) => Number(n.pos_x) || parentX))
+    posX = maxX + 300
   }
 
   return { x: posX, y: posY }
 }
 
 /**
- * Helper to compute sensible sibling position below reference node.
+ * Helper to compute sensible sibling position next to reference node (same vertical tier).
  */
 function calculateSiblingPosition(refNode, existingNodes = [], edges = []) {
   const refX = Number(refNode?.pos_x) || 80
@@ -62,7 +62,7 @@ function calculateSiblingPosition(refNode, existingNodes = [], edges = []) {
   const refId = String(refNode.id)
   const incomingEdge = edges.find((e) => String(e.target_node_id || e.target) === refId)
 
-  let posY = refY + 110
+  let posX = refX + 300
 
   if (incomingEdge) {
     const parentId = String(incomingEdge.source_node_id || incomingEdge.source)
@@ -73,12 +73,12 @@ function calculateSiblingPosition(refNode, existingNodes = [], edges = []) {
     )
     const siblings = existingNodes.filter((n) => siblingIds.has(String(n.id)))
     if (siblings.length > 0) {
-      const maxY = Math.max(...siblings.map((n) => Number(n.pos_y) || refY))
-      posY = Math.max(posY, maxY + 110)
+      const maxX = Math.max(...siblings.map((n) => Number(n.pos_x) || refX))
+      posX = Math.max(posX, maxX + 300)
     }
   }
 
-  return { x: refX, y: posY }
+  return { x: posX, y: refY }
 }
 
 export function canvasReducer(state, action) {
