@@ -229,7 +229,12 @@ class LangSmithConfig:
             or "mindweave-dev"
         )
     )
-    environment: str = field(default_factory=lambda: os.environ.get("LANGSMITH_AGENT_ENVIRONMENT", "local"))
+    agent_id: str = field(default_factory=lambda: os.environ.get("LANGSMITH_AGENT_ID", "").strip())
+    environment: str = field(
+        default_factory=lambda: (
+            os.environ.get("LANGSMITH_AGENT_ENVIRONMENT") or os.environ.get("LANGSMITH_ENVIRONMENT") or "local"
+        )
+    )
 
 
 @dataclass(frozen=True)
