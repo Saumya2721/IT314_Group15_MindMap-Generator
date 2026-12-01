@@ -75,9 +75,9 @@ class JobCallbackClient:
             resp = await self._client.post(
                 f"/internal/jobs/{self._job_id}/progress", json={"progress_percent": percent}
             )
-            if resp.status_code == 409:
+            if resp.status_code in (404, 409):
                 self._terminal_sent = True
-                raise JobTerminatedError(f"job {self._job_id}: terminated on backend (409)")
+                raise JobTerminatedError(f"job {self._job_id}: terminated on backend ({resp.status_code})")
             resp.raise_for_status()
         except JobTerminatedError:
             raise
