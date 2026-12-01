@@ -115,8 +115,9 @@ export default function GeneratingPage({ initialPhase }) {
       }
       setGraphNodes(graphData?.nodes || [])
       setRawEdges(graphData?.edges || [])
-      if (graphData?.version != null) {
-        setMapVersion(graphData.version)
+      const nextVersion = graphData?.version ?? mapData?.version
+      if (nextVersion != null) {
+        setMapVersion(nextVersion)
       }
       if (mapData?.research_warnings || job?.result?.research_warnings) {
         setResearchWarnings(mapData?.research_warnings || job?.result?.research_warnings || [])
@@ -138,7 +139,7 @@ export default function GeneratingPage({ initialPhase }) {
     const isRegenMode = isRegeneration || graphNodes.length > 0
     if (isRegenMode) {
       setPhase('editor')
-      showToast('Regeneration stopped. Existing mind map preserved.')
+      showToast('Regeneration cancelled. Existing mind map preserved.')
       const activeId = mapId || routeMapId
       if (activeId) {
         navigate(`/editor/${activeId}`, { replace: true, state: { mode: 'editor' } })

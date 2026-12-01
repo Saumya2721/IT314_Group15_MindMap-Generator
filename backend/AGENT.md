@@ -14,37 +14,42 @@ This guide outlines rules, architectural constraints, and verification protocols
 
 ## 2. Non-Negotiable Invariants
 
-### A. Dual-Defense Authentication Protocol
+### A. Dual-Defense Authentication Protocol & Verification Caching
 - **Cookie & Bearer Hybrid**: Authentication middleware (`app/core/supabase.py::current_user_id`) must check:
   1. `Authorization: Bearer <token>` header (primary for API / active tab sessions).
   2. `access_token` HttpOnly cookie (fallback for browser restoration).
 - **Session Tokens**: Login, registration, and refresh endpoints must set both `access_token` and `refresh_token` as `HttpOnly`, `SameSite=Lax`, `Secure` (in production) cookies, while also returning the session object in the response JSON.
+- **Verification & Profile Caching**: `verify_access_token()` supports optional local `HS256` (`SUPABASE_JWT_SECRET`, enforcing strict `aud="authenticated"`, `iss` against `{SUPABASE_URL}/auth/v1` when set, `exp`, `sub`, and `role == "authenticated"`) or asymmetric JWKS verification and a bounded 30s GoTrue token cache; `require_active_profile()` uses a bounded 30s profile cache (`_PROFILE_CACHE`); and `GET /me` (`async def`) prefers local `asyncpg` pool queries before falling back to Supabase. Logout, password reset, and admin suspend/unsuspend/delete routes must call `clear_token_cache()` and `clear_profile_cache()`. Redis URLs logged during queue startup must be credential-redacted (`_redact_redis_url`).
+- **Stdlib PKCE OAuth**: `AuthService.get_google_auth_url()` must generate RFC 7636 S256 PKCE pairs via `_generate_pkce_pair()` targeting `/auth/v1/authorize`, without coupling to private `supabase_auth` storage attributes.
 
 ### B. Generation Job Lifecycle State Machine (`chk_generation_job_lifecycle`)
 - PostgreSQL table `public.generation_jobs` enforces strict lifecycle constraints:
   - Jobs that have started (`started_at IS NOT NULL`) **cannot** have status `rejected`. Terminal state must be `failed`.
   - Only jobs that were never picked up (`started_at IS NULL`) may have status `rejected`.
-- Internal completion/failure endpoints in `app/routes/internal.py` must strictly uphold this logic before updating `generation_jobs`.
+- Internal completion/failure endpoints (`complete_job`, `report_fail`, `report_chat_complete` in `app/routes/internal.py`) and `POST /api/maps/{map_id}/jobs/{job_id}/cancel` must lock job rows `FOR UPDATE` inside transactions and strictly uphold this logic before updating `generation_jobs`. `cancel_job` issues best-effort ARQ `abort()` and only deletes an empty draft when `delete_empty_draft=True`, `job_type == "generate"`, and `node_count == 0`.
 
 ### C. Supabase Storage Cleanup & Column Correctness
 - **Table Schema**: Table `public.seed_assets` defines the column as **`storage_key`** (type `TEXT`). Column `storage_path` does **not** exist.
-- **Fail-Safe Cleanup on Map Deletion**: In `DELETE /api/maps/{map_id}`, `delete_map_storage_files` must execute **before** `DELETE FROM public.mind_maps`.
-- **No Orphaned Storage Objects**: If `delete_map_storage_files` fails, the exception must propagate and abort the route with `502 Bad Gateway`. The database row must never be deleted if storage cleanup fails.
+- **Fail-Safe Cleanup & Vector Queue on Map Deletion**: In `DELETE /api/maps/{map_id}`, `delete_map_storage_files` must recursively paginate prefixes (`_list_storage_prefix_recursive`) and remove files in bucket `seed-assets` **before** executing `DELETE FROM public.mind_maps`; inside that DB transaction, persist `pending_vector_cleanups`, then best-effort enqueue Pinecone vector deletion.
+- **No Orphaned Storage Objects**: If Supabase Storage prefix discovery or deletion fails, `delete_map_storage_files` must propagate the error and abort the route with `502 Bad Gateway`. The database row must never be deleted if storage cleanup fails.
 
 ### D. Multi-User Authorization & RLS
 - All user-facing routes must enforce ownership check via `assert_map_owner(pool, map_id, uid)`.
+- Supabase RLS policies on user tables and `search_maps` gate access with `is_active_account()` so suspended or deletion-pending accounts cannot read or mutate data via Data APIs.
 - Users must never be able to inspect, mutate, or delete another user's mind maps or jobs.
 
 ### E. Snapshot Schema Alignment & OCC Locks
-- Database table `map_snapshots` stores graphs in `graph`, `nodes_snapshot`, and `edges_snapshot` JSONB columns with `version_no`. Endpoints must compute and return `nodes_count` and `edges_count`.
-- Graph updates via `PATCH /api/maps/{id}/graph` require `expected_version`. If the client's version does not match the database version, return `409 Conflict`.
+- Database table `map_snapshots` stores graphs in `graph`, `nodes_snapshot`, and `edges_snapshot` JSONB columns with `version_no`. `create_map_snapshot` requires a valid `map_version` and raises on missing version instead of fabricating a silent fallback. Endpoints must compute and return `nodes_count` and `edges_count`.
+- `GET /api/maps/{id}` returns `version`; `GET /api/maps/{id}/graph` reads version, nodes, and edges inside `conn.transaction(isolation="repeatable_read", readonly=True)`.
+- Graph updates via `PATCH /api/maps/{id}/graph` require `expected_version`, and `regenerate_full` must acquire `lock_map_for_mutation`, persist `base_map_version`, and inspect `('pdf', 'image', 'docx', 'pptx')` seed types. If versions diverge, reject with `409 Conflict` or `conflict_skipped`.
 - Restoring a snapshot bumps `map_version` and returns `new_version` so clients can synchronize their OCC refs.
 
-### F. Topological Edge Integrity & Cycle Prevention
-- `PATCH /api/maps/{id}/edges/{edge_id}` must reject self-loops (`source_node_id == target_node_id`) with HTTP 400.
-- When updating edge connections, run `check_edge_creates_cycle(other_edges, new_src, new_tgt)` and reject cycles with HTTP 400.
+### F. Topological Edge Integrity, Cycle Prevention & Diamond Subtrees
+- `POST /api/maps/{id}/edges` and `PATCH /api/maps/{id}/edges/{edge_id}` (supporting `source_node_id`/`target_node_id` reconnection via `EdgeUpdate`) must acquire `lock_map_for_mutation`, verify same-map endpoint ownership, reject self-loops (`source_node_id == target_node_id`) with HTTP 400, and run `check_edge_creates_cycle` (excluding the updated edge) rejecting cycles with HTTP 400.
+- `DELETE /api/maps/{id}/nodes/{node_id}` must acquire `lock_map_for_mutation`, reject deleting the central root node (`node_type == 'root'`), and use `get_removable_subtree_ids` (shared with `replace_node_branch`) so shared multi-parent diamond descendants and their downstream subtrees remain preserved.
 
 ### G. Chat Action Proposals & Root Node Protection
+- `POST /api/chat/actions/{message_id}/confirm` must reject empty/missing `proposed_action` payloads (`400`) before mutating DB state, and dismissals (`is_confirmed=False`) must execute via atomic conditional `UPDATE ... RETURNING id` returning `409 Conflict` on concurrent execution races.
 - Action proposals confirming edits must take an automated safety snapshot (`create_map_snapshot`) before applying modifications.
 - Proposals attempting to delete a root node (`node_type == 'root'`) must be rejected with HTTP 400.
 
@@ -52,24 +57,32 @@ This guide outlines rules, architectural constraints, and verification protocols
 - All `/admin/*` routes must strictly depend on `require_admin_role()`. Any non-admin user must receive an immediate `403 Forbidden`.
 - **Absolute Content Privacy**: Administrative queries and routes must **never** perform `SELECT` queries on content tables (`mind_maps`, `nodes`, `edges`, `chat_messages`, `agent_memories`). Admin usage metrics must read exclusively from aggregate views (`admin_stats_view`).
 - **Audit Logging**: Every administrative action (suspension, unsuspension, deletion, config changes) must append an immutable record to `admin_audit_log` with actor ID, target user ID, action, and JSONB metadata.
+- **Bounded Vector Cleanup Outside DB TX & Cache Invalidation**: `DELETE /admin/users/{user_id}` must commit/exit its short DB transaction before enqueueing and polling Redis for `delete_account_map_vectors` (`12 * 0.2s`), updating completion/retry state in a subsequent short transaction, and suspend/unsuspend/delete mutations must invalidate `_PROFILE_CACHE` and token caches (`clear_profile_cache`, `clear_token_cache`).
 
 ### I. Long-Term Memory Ownership Isolation & Proposal Hygiene (S3-DB2, S3-BE4)
-- User-facing memory routes (`/memory`, `/memory/{id}`, `/memory/export`) must enforce strict user ownership (`user_id == current_user_id`). Users can only view, mutate, disable, or export their own memories.
+- User-facing memory routes (`/memory`, `/memory/{id}`, `/memory/export`) must enforce strict user ownership (`user_id == current_user_id`). Users can only view, mutate, disable, or export their own memories, and `gdpr_export` must disclose that the export covers `agent_memories` records only (excluding maps, nodes, uploads, and chat transcripts).
 - Internal worker memory proposals (`POST /internal/memory/propose`) must validate memory kinds (`preference`, `decision`, `fact`), perform normalized text deduplication, apply importance decay, and enforce the per-user memory ceiling (500 rows).
 
-### J. Distributed Redis Rate Limiting (S3-BE5)
-- Rate limiting across generation, chat turns, and memory proposals must use the distributed Redis rate limiter (`app/services/rate_limiter.py`). In-memory rate limiting is prohibited to support multi-replica clusters.
+### J. Distributed Redis Rate Limiting & NFR-07 Fallback (S3-BE5)
+- Rate limiting across generation, chat turns, and memory proposals must route through `app/services/rate_limiter.py`, which uses distributed Redis counters as the primary backend and automatically falls back (`NFR-07`) to its per-process in-memory sliding window when Redis raises an exception instead of failing with HTTP 503. Standalone in-memory-only limiters bypassing `rate_limiter.py` remain prohibited.
 
 ### K. Pipeline Dynamic Configuration (S3-BE8)
 - Runtime pipeline flags (`ENABLE_TWO_PASS`, `RESEARCH_ENGINE`, `IMAGE_EXTRACTOR`, model selection) are stored in `pipeline_runtime_config`.
 - Only admins may modify settings via `PATCH /admin/config`.
 - Workers fetch settings via `GET /internal/config` without database connections.
 
-### L. Deterministic Top-to-Bottom Tree Layout (generator.py)
+### L. Deterministic Top-to-Bottom Tree Layout (`generator.py`)
 - Mind map graph generation and incremental chat additions must lay out trees vertically:
   - Root placed at $y = 80.0$, level step $\Delta y = 200.0$.
   - Parents centered horizontally above children bounding intervals.
   - Newly added nodes placed at $\text{parent}.\text{pos\_y} + 200.0$ to the right of existing siblings with zero card collisions.
+  - `regenerate_node` completion in `internal.py` defers `compute_branch_layout` until after the OCC version check and positions regenerated children relative to the persisted target node coordinate while avoiding collisions with retained nodes.
+
+### M. Canonical Routing, Queries, Health & Export Safety
+- Generation dispatches solely through `POST /api/maps/{id}/generate` (`quick-generate` is retired); node/snapshot routes must expose single `/api/...` paths without duplicate `/api/api/...` prefixes.
+- List/search queries (`GET /api/maps`, `search_maps`) use `LEFT JOIN LATERAL` with deterministic `, m.id DESC` tie-breaking rather than correlated subqueries, and synchronous chat helpers (`save_message`, `get_paginated_history`, `confirm_proposed_action`) must be offloaded via `asyncio.to_thread`.
+- Container `HEALTHCHECK` in `backend/Dockerfile` probes `/api/health/ready`.
+- SVG exports (`export_service.py::build_full_graph_svg`) must validate hex color values and XML-escape rendered styling attributes.
 
 ---
 
@@ -90,15 +103,15 @@ Before finalizing any changes to `backend/`, execute all four quality gates:
 
 ```powershell
 # 1. Formatting
-python -m ruff format --check app
+python -m ruff format --check .
 
 # 2. Linting (Must report 0 errors)
-python -m ruff check app
+python -m ruff check .
 
-# 3. Static Type Analysis (Must report 0 errors across 24 source files)
+# 3. Static Type Analysis (Must report 0 errors across 52 source files)
 python -m mypy app
 
 # 4. Unit Test Suite (Must report 100% passed)
-python -m pytest tests -q
+python -m pytest tests/unit -q
 ```
 

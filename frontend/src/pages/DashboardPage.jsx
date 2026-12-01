@@ -25,9 +25,12 @@ export default function DashboardPage() {
 
   const {
     maps,
+    hasMoreMaps,
+    loadingMore,
     loading,
     error,
     fetchMaps,
+    loadMoreMaps,
     deleteMap,
     toggleBookmark,
     searchResults,
@@ -292,17 +295,34 @@ export default function DashboardPage() {
 
         {/* Mind Maps Grid */}
         {filteredAndSortedMaps.length > 0 ? (
-          <section className="maps-grid">
-            {filteredAndSortedMaps.map((map) => (
-              <MindMapCard
-                key={map.id}
-                map={map}
-                onClick={handleCardClick}
-                onToggleBookmark={toggleBookmark}
-                onDelete={handleDeleteMap}
-              />
-            ))}
-          </section>
+          <>
+            <section className="maps-grid">
+              {filteredAndSortedMaps.map((map) => (
+                <MindMapCard
+                  key={map.id}
+                  map={map}
+                  onClick={handleCardClick}
+                  onToggleBookmark={toggleBookmark}
+                  onDelete={handleDeleteMap}
+                />
+              ))}
+            </section>
+            {hasMoreMaps && !isSearching && !isArchive && (
+              <div
+                className="dashboard-load-more"
+                style={{ display: 'flex', justifyContent: 'center', marginTop: '1.5rem' }}
+              >
+                <button
+                  type="button"
+                  className="btn-view-all-maps"
+                  disabled={loadingMore}
+                  onClick={() => void loadMoreMaps()}
+                >
+                  {loadingMore ? 'Loading more maps...' : 'Load more maps'}
+                </button>
+              </div>
+            )}
+          </>
         ) : isArchive ? (
           <div className="dashboard-archive-empty">
             <span className="material-symbols-outlined empty-archive-icon">bookmark_border</span>

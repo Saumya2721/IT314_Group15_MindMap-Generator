@@ -31,6 +31,7 @@ export function GenerationProgressView({
   const [currentStep, setCurrentStep] = useState(1)
   const [generationError, setGenerationError] = useState('')
   const [isCancelling, setIsCancelling] = useState(false)
+  const [showCancelConfirm, setShowCancelConfirm] = useState(false)
   const [isLeaving, setIsLeaving] = useState(false)
 
   const isMountedRef = useRef(true)
@@ -229,30 +230,50 @@ export function GenerationProgressView({
     }
   }, [mapId, currentJobId, onComplete, onError])
 
-  // Cancel generation handler
-  const handleCancelGeneration = useCallback(() => {
+  // Unified cancel flow with confirmation and server-side cancellation
+  const handleRequestCancel = useCallback(() => {
+    setShowCancelConfirm(true)
+  }, [])
+
+  const handleDismissCancelConfirm = useCallback(() => {
+    if (!isCancelling) {
+      setShowCancelConfirm(false)
+    }
+  }, [isCancelling])
+
+  const handleConfirmCancel = useCallback(async () => {
+    setIsCancelling(true)
     if (pollTimerRef.current) {
       clearTimeout(pollTimerRef.current)
       pollTimerRef.current = null
     }
 
-    if (isRegenRef.current) {
-      // Non-destructive stop: preserve existing map and return
+    try {
+      if (mapId && currentJobId) {
+        completedJobIdRef.current = currentJobId
+        await mindMapService.cancelJob(mapId, currentJobId, {
+          delete_empty_draft: !isRegenRef.current,
+        })
+      }
+      if (!isMountedRef.current) return
+      setShowCancelConfirm(false)
       if (onCancel) {
         onCancel()
-      } else {
+      } else if (isRegenRef.current) {
         navigate(`/editor/${mapId}`, { replace: true, state: { mode: 'editor' } })
+      } else {
+        navigate('/create')
       }
-      return
+    } catch (err) {
+      if (!isMountedRef.current) return
+      completedJobIdRef.current = null
+      setShowCancelConfirm(false)
+      setIsCancelling(false)
+      const errMsg = err?.message || 'Failed to cancel generation job'
+      setGenerationError(errMsg)
+      if (onError) onError(errMsg)
     }
-
-    setIsCancelling(true)
-    if (onCancel) {
-      onCancel()
-    } else {
-      navigate('/create')
-    }
-  }, [mapId, onCancel, navigate])
+  }, [mapId, currentJobId, onCancel, onError, navigate])
 
   // Leave generation handler: allows ARQ worker to continue in the background
   const handleLeaveGeneration = useCallback(() => {
@@ -431,61 +452,45 @@ export function GenerationProgressView({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          {/* Action 1: Cancel Generation / Stop Waiting */}
-          {isRegenRef.current ? (
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={handleCancelGeneration}
-              disabled={isCancelling || isLeaving}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-              }}
-              title="Stop waiting for regeneration; your current map is preserved."
-            >
-              <span className="material-symbols-outlined" style={{ fontSize: '16px' }}>
-                arrow_back
-              </span>
-              <span>Stop waiting &amp; return to map</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={handleCancelGeneration}
-              disabled={isCancelling || isLeaving}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                color: '#ba1a1a',
-                borderColor: '#ffdad6',
-                backgroundColor: '#fff8f7',
-              }}
-              title="Return to Create and leave the draft on your dashboard"
-            >
-              {isCancelling ? (
-                <>
-                  <span
-                    className="material-symbols-outlined step-spin-icon"
-                    style={{ fontSize: '14px' }}
-                  >
-                    sync
-                  </span>
-                  <span>Returning to Create...</span>
-                </>
-              ) : (
-                <>
-                  <span className="material-symbols-outlined" style={{ fontSize: '16px' }}>
-                    close
-                  </span>
-                  <span>Cancel generation</span>
-                </>
-              )}
-            </button>
-          )}
+          {/* Action 1: Unified Cancel (with server-side job cancellation confirmation) */}
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={handleRequestCancel}
+            disabled={isCancelling || isLeaving}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              color: '#ba1a1a',
+              borderColor: '#ffdad6',
+              backgroundColor: '#fff8f7',
+            }}
+            title={
+              isRegenRef.current
+                ? 'Cancel regeneration on the server; your existing map will be preserved.'
+                : 'Cancel generation and discard the empty draft.'
+            }
+          >
+            {isCancelling ? (
+              <>
+                <span
+                  className="material-symbols-outlined step-spin-icon"
+                  style={{ fontSize: '14px' }}
+                >
+                  sync
+                </span>
+                <span>Cancelling...</span>
+              </>
+            ) : (
+              <>
+                <span className="material-symbols-outlined" style={{ fontSize: '16px' }}>
+                  close
+                </span>
+                <span>{isRegenRef.current ? 'Cancel regeneration' : 'Cancel generation'}</span>
+              </>
+            )}
+          </button>
 
           {/* Action 2: Run in background / Leave generation */}
           <button
@@ -521,6 +526,71 @@ export function GenerationProgressView({
           </button>
         </div>
       </div>
+
+      {showCancelConfirm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="cancel-generation-dialog-title"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1200,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: 'rgba(15, 23, 42, 0.45)',
+            padding: '16px',
+          }}
+        >
+          <div
+            style={{
+              backgroundColor: '#ffffff',
+              borderRadius: '12px',
+              padding: '24px',
+              maxWidth: '420px',
+              width: '100%',
+              boxShadow: '0 20px 45px rgba(15, 23, 42, 0.18)',
+            }}
+          >
+            <h3
+              id="cancel-generation-dialog-title"
+              style={{ margin: '0 0 8px 0', fontSize: '18px', fontWeight: 600 }}
+            >
+              {isRegenRef.current ? 'Cancel regeneration?' : 'Cancel generation?'}
+            </h3>
+            <p
+              style={{ margin: '0 0 20px 0', fontSize: '14px', color: '#475569', lineHeight: 1.5 }}
+            >
+              {isRegenRef.current
+                ? 'This will stop the active regeneration job on the server. Your existing mind map will be preserved.'
+                : 'This will cancel the active generation job and discard this empty draft.'}
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={handleDismissCancelConfirm}
+                disabled={isCancelling}
+              >
+                Keep generating
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void handleConfirmCancel()}
+                disabled={isCancelling}
+                style={{
+                  backgroundColor: '#ba1a1a',
+                  borderColor: '#ba1a1a',
+                }}
+              >
+                {isCancelling ? 'Cancelling...' : 'Confirm cancel'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 

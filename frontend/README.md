@@ -8,9 +8,9 @@ A modern, topological visual workspace that transforms raw, unstructured thought
 
 MINDWEAVE is an intellectual atelier designed to help researchers, thinkers, and builders organize complex ideas into structured taxonomy. The frontend combines:
 - **Dual-Defense Authentication & Security**: Session persistence anchored by secure `HttpOnly` cookies combined with tab-scoped in-memory tokens.
-- **Curated Archive Dashboard**: Real-time listing, search, sorting, and management of user-owned mind maps directly from PostgreSQL.
+- **Curated Archive Dashboard**: Paginated listing (`limit=20` with `"Load more maps"` in `MindMapContext.jsx` / `DashboardPage.jsx`), search, sorting, and management of user-owned mind maps directly from PostgreSQL.
 - **Multi-Modal Synthesis Ingestion**: Thought capture studio supporting topics, stream-of-consciousness raw notes, and academic document/image uploads (`.pdf`, `.png`, `.jpg`, `.txt`).
-- **Truthful Generation Pipeline**: Dynamic progress tracking powered by asynchronous ARQ background workers with bounded backoff polling.
+- **Truthful Generation Pipeline**: Dynamic progress tracking powered by asynchronous ARQ background workers with bounded backoff polling and a unified **Cancel** flow + confirmation dialog (`POST /api/maps/{id}/jobs/{job_id}/cancel`) alongside `"Run in background"`.
 - **Topological Knowledge Graph**: Visual graph presentation powered by `@xyflow/react` rendering rooted DAGs with cross-links.
 
 ---
@@ -77,14 +77,14 @@ MINDWEAVE implements an enterprise **Dual-Defense Architecture**:
   - Source attribution chips in the node inspector identifying Wikipedia, Semantic Scholar, and Web Page references.
   - Wikipedia CC BY-SA attribution links opening directly to cited source sections.
   - Unobtrusive degraded research alert banner when external search tools fail, allowing uninterrupted map editing.
-- **Top-to-Bottom Tree Canvas Layout (`graphAdapter.js`)**:
+- **Top-to-Bottom Tree Canvas Layout (`graphAdapter.js`, `useCanvasState.js`)**:
   - Configured edge routing from parent `sourceHandle: 'source-bottom'` to child `targetHandle: 'target-top'` for natural vertical mind map trees.
-  - Topological fallback layout arranging unpositioned cards into horizontal tier groups centered below parent nodes.
+  - Topological fallback layout and manual node creation (`calculateChildPosition`, `calculateSiblingPosition`) arrange cards in Top-to-Bottom tiers (`parentY + 200` for children, `+300` horizontal spacing for siblings).
 
 ### Sprint 2 Delivered Capabilities
 - **Interactive Editing Canvas (`@xyflow/react` v12.4.4)**:
-  - Free-form node dragging with persistent Cartesian coordinates (`PATCH /api/maps/{id}/graph`) and Optimistic Concurrency Control (`expected_version`).
-  - Autosave state machine with visual status badge (`Saving...`, `Saved`, `Save failed (Retry)`), debounced persistence, and window focus revalidation.
+  - Free-form node dragging with persistent Cartesian coordinates (`PATCH /api/maps/{id}/graph`) and Optimistic Concurrency Control (`expected_version`, refusing saves when graph version is missing and syncing `mapVersion` after in-editor regeneration).
+  - Autosave state machine (`useSaveStatus`) with visual status badge (`Saving...`, `Saved`, `Save failed (Retry)`), debounced persistence, Back-button `flushSave()` before navigation, and dirty-guarded window focus revalidation.
   - Custom nodes: `RootNode` (central theme), `BranchNode` (thematic groupings), `ConceptNode` (detailed insights).
 - **Node & Edge CRUD**:
   - `AddNodeDialog`: Create root, branch, or concept nodes with auto-selected parents.
@@ -116,7 +116,7 @@ MINDWEAVE implements an enterprise **Dual-Defense Architecture**:
 
 - **UI Framework:** React 18 (`^18.3.1`) & React DOM (`^18.3.1`)
 - **Build Tool & Dev Server:** Vite 6 (`^6.2.0`) with `@vitejs/plugin-react` (`^4.3.4`)
-- **Routing:** React Router DOM v6 (`^6.29.0`)
+- **Routing:** React Router DOM v6 (`^6.30.0`)
 - **Canvas & Graph Engine:** `@xyflow/react` (`^12.4.4`) (React Flow)
 - **Styling:** Modular CSS with CSS custom properties adhering to the Warm Editorial Studio design system
 - **Typography:** Google Fonts (*Cinzel*, *Newsreader*, and *Plus Jakarta Sans*)

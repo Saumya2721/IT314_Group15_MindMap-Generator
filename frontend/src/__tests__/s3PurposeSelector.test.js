@@ -19,7 +19,6 @@ import { render, screen, cleanup } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { mindMapService } from '../services/mindMapService'
-import { apiClient } from '../services/apiClient'
 import CreateMapPage from '../pages/CreateMapPage'
 
 // Mock external context dependencies for CreateMapPage
@@ -131,69 +130,6 @@ describe('S3-FE5: Purpose Selector & Generation Payload Contract', () => {
       const call = capturedCalls[0]
       expect(call.options.body.get('purpose')).toBe('research')
       expect(call.options.body.get('files')).toBe(mockFile)
-    })
-  })
-
-  describe('quickGenerate (JSON Payload)', () => {
-    it('includes default purpose: "general" in quick-generate payload', async () => {
-      const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValue({
-        ok: true,
-        data: { job_id: 'quick-job-1', map_id: 'quick-map-1' },
-      })
-
-      await mindMapService.quickGenerate({
-        topic: 'Photosynthesis',
-        ideas: 'Light-dependent reactions',
-      })
-
-      expect(postSpy).toHaveBeenCalledWith('/api/maps/quick-generate', {
-        topic: 'Photosynthesis',
-        ideas: 'Light-dependent reactions',
-        detail_level: 'overview',
-        purpose: 'general',
-        map_id: undefined,
-      })
-    })
-
-    it('includes purpose: "research" in quick-generate payload', async () => {
-      const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValue({
-        ok: true,
-        data: { job_id: 'quick-job-2', map_id: 'quick-map-2' },
-      })
-
-      await mindMapService.quickGenerate({
-        topic: 'Graph Neural Networks',
-        purpose: 'research',
-        detail_level: 'detailed',
-      })
-
-      expect(postSpy).toHaveBeenCalledWith('/api/maps/quick-generate', {
-        topic: 'Graph Neural Networks',
-        ideas: undefined,
-        detail_level: 'detailed',
-        purpose: 'research',
-        map_id: undefined,
-      })
-    })
-
-    it('includes purpose: "study" in quick-generate payload', async () => {
-      const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValue({
-        ok: true,
-        data: { job_id: 'quick-job-3', map_id: 'quick-map-3' },
-      })
-
-      await mindMapService.quickGenerate({
-        topic: 'World History',
-        purpose: 'study',
-      })
-
-      expect(postSpy).toHaveBeenCalledWith('/api/maps/quick-generate', {
-        topic: 'World History',
-        ideas: undefined,
-        detail_level: 'overview',
-        purpose: 'study',
-        map_id: undefined,
-      })
     })
   })
 

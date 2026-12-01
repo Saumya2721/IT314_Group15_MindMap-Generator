@@ -39,9 +39,9 @@ Sprint 3 deliverables are fully implemented, audited, and verified across all la
   - Live administrative control at `/admin/config` allowing hot-toggling of `ENABLE_TWO_PASS`, `RESEARCH_ENGINE`, `IMAGE_EXTRACTOR`, and model selection without redeploying services.
   - Internal zero-auth endpoint (`/internal/config`) keeping worker database-free.
 - **Top-to-Bottom (TB) Tree Layout**:
-  - Deterministic vertical tree layout engine (`compute_layout`, `compute_incremental_layout`) with root at $y=80$, level step $\Delta y = 200$, parent centering over children spans, zero card collision, and `source-bottom` / `target-top` edge routing.
+  - Deterministic vertical tree layout engine (`compute_layout`, `compute_incremental_layout`, `compute_branch_layout`) with root at $y=80$, level step $\Delta y = 200$, parent centering over children spans, zero card collision, persisted target-node anchoring for regenerated subtrees, and `source-bottom` / `target-top` edge routing.
 - **Redis-Backed Rate Limiting (`S3-BE5`, `S3-L1`)**:
-  - Distributed sliding-window rate limiter on Redis enforcing per-user and per-endpoint quotas on generation, chat, and memory proposals across multi-replica deployments.
+  - Distributed sliding-window rate limiter on Redis enforcing per-user and per-endpoint quotas on generation, chat, and memory proposals across multi-replica deployments, with automatic per-process in-memory sliding-window fallback (`NFR-07`) when Redis is unreachable.
 
 ---
 
@@ -53,7 +53,8 @@ Sprint 3 deliverables are fully implemented, audited, and verified across all la
 - **Conversational Mind Map Assistant**: Integrated topological chat assistant with cited concepts, grounded sources, and executable action proposals (interactive confirm/dismiss diff cards).
 - **Multi-Format Export Engine**: Export mind maps to high-resolution PNG (transparent, dark, light), paginated vector PDF (A4/Letter), and structured Markdown outlines.
 - **LLM Pipeline Hardening**: Abstract-aware token budgeting (reducing PDF prompts from ~12k to ~3.2k tokens), Groq OTPM rate-limit clamping, safe callback error handling, and optional two-pass hierarchical branch expansion.
-- **Authentication & OAuth**: Dual-defense HttpOnly cookie + tab-scoped session authentication, including Google OAuth with PKCE verifier persistence.
+- **Authentication & OAuth**: Dual-defense HttpOnly cookie + tab-scoped session authentication with bounded 30s token/profile caching, optional local `SUPABASE_JWT_SECRET` (strict `aud`/`iss`/`sub`/`role`) / JWKS verification, `is_active_account()` RLS gating on user tables, and Google OAuth using stdlib S256 PKCE verifier generation and persistence.
+- **Reliability & Server-Side Cancellation**: Unified generation/regeneration **Cancel** with confirmation (`POST /api/maps/{id}/jobs/{job_id}/cancel` with best-effort ARQ abort), `REPEATABLE READ` read-only graph snapshot loads, `pending_vector_cleanups` retry durability on map/account deletion, Dashboard offset pagination (`"Load more maps"`), and Editor Back-button autosave flush guards.
 
 ---
 
@@ -112,30 +113,37 @@ Studio UI: `http://localhost:3000`
 
 ### Deploying the API and worker together
 
-Apply `supabase/migrations/20261123000000_runtime_contract_repairs.sql` through the normal migration workflow before deploying the updated API. The migration adds memory timestamps and regeneration version checks, preserves audit rows during account deletion, and records cleanup progress. If older active memories have duplicate normalized text, it keeps the highest-ranked copy active and retains the others disabled.
+Apply `supabase/migrations/20261123000000_runtime_contract_repairs.sql` and `supabase/migrations/20261130000000_s3_audit_part1_integrity_and_rls.sql` through the normal migration workflow before deploying the updated API. Together they add memory timestamps and regeneration version checks, preserve audit rows during account deletion, add `pending_vector_cleanups`, enforce `is_active_account()` RLS gating across user tables and `search_maps`, and align `.docx`/`.pptx` MIME types in `seed-assets`. If older active memories have duplicate normalized text, the repairs keep the highest-ranked copy active and retain the others disabled.
 
 Set matching random `INTERNAL_SERVICE_KEY` values in the API and worker environments. Set a matching `PIPELINE_CONFIG_SERVICE_KEY` on both services if configuration reads use a separate credential. In production, set `ENVIRONMENT=production` on both services. Start the updated worker before the API so it can process account cleanup and callback retries. Keep Redis persistent so deferred callback deliveries survive a restart.
 
-The Compose frontend serves the SPA and proxies API requests through its published port. Set `FRONTEND_URL` on the API to that public frontend origin for OAuth redirects. Configure `EXPORT_CONVERTER_URL` with a reachable container or external endpoint if using the server-side export converter.
+The Compose frontend serves the SPA and proxies API requests through its published port. In `compose.yaml`, the local `redis` container is exposed only on the internal Compose network (`expose: ["6379"]` with no host port binding) while `REDIS_HOST`, `REDIS_PORT`, and `REDIS_URL` support environment overrides (such as managed Upstash Redis), and the `backend` service binds exclusively to `127.0.0.1:8000:8000`. Set `FRONTEND_URL` on the API to that public frontend origin for OAuth redirects. Configure `EXPORT_CONVERTER_URL` with a reachable container or external endpoint if using the server-side export converter.
 
 ## Verification & Checks
 
 All quality gates pass with zero errors:
 
 ```bash
-# Frontend (Vitest unit tests, ESLint, Prettier, Vite production build)
+# Frontend (Prettier, ESLint, Vitest unit tests, Vite production build)
 cd frontend
+npm run format:check
 npm run lint
 npm run test
 npm run build
 
-# LLM Worker (Prompts, token budgeting, validation, graph structure)
+# LLM Worker (Ruff, Mypy, Pytest suite)
 cd llm
-pytest -p no:asyncio tests/test_prompts.py tests/test_validation.py
+python -m ruff format --check .
+python -m ruff check .
+python -m mypy mindmap_llm
+python -m pytest tests -q
 
-# Backend (FastAPI routes, auth, maps, snapshots)
+# Backend (Ruff, Mypy, Pytest unit tests)
 cd backend
-pytest tests/
+python -m ruff format --check .
+python -m ruff check .
+python -m mypy app
+python -m pytest tests/unit -q
 ```
 
 For requirements, user stories, and design decisions, see `docs/requirements/`. Read `CONTRIBUTING.md` before opening a pull request. `main` is protected: changes require approval and passing CI checks.
