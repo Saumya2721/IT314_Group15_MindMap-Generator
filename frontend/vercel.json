@@ -1,0 +1,33 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    {
+      "source": "/auth/callback",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/api/internal",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/api/internal/:path*",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/api/:path*",
+      "destination": "https://mindmap-generator-mindweave.up.railway.app/api/:path*"
+    },
+    {
+      "source": "/auth/:path*",
+      "destination": "https://mindmap-generator-mindweave.up.railway.app/auth/:path*"
+    },
+    {
+      "source": "/me",
+      "destination": "https://mindmap-generator-mindweave.up.railway.app/me"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
+}
