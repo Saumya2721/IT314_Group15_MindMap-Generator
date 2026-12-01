@@ -163,3 +163,72 @@ async def test_null_callback_client():
     await client.complete(result)
     await client.fail(result)
     await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_r26_failed_replay_and_http_allows_fail_fallback():
+    from unittest.mock import AsyncMock
+
+    from callback.client import CallbackAlreadySent, JobCallbackClient, JobTerminatedError
+
+    job_id = uuid.uuid4()
+    redis_broken = AsyncMock()
+    redis_broken.enqueue_job.side_effect = ConnectionError("Redis offline")
+
+    seen_paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.path)
+        if request.url.path.endswith("/complete"):
+            return httpx.Response(422, text="Validation failed")
+        return httpx.Response(200, json={"status": "failed"})
+
+    client = JobCallbackClient(
+        job_id=job_id,
+        base_url="https://api.test",
+        token="secret-token",
+        redis=redis_broken,
+    )
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://api.test")
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await client.complete(_make_dummy_result(job_id, status="completed"))
+
+    assert client._terminal_sent is False
+    # Subsequent fail() fallback must succeed instead of raising CallbackAlreadySent
+    resp = await client.fail(_make_dummy_result(job_id, status="failed"))
+    assert resp["status"] == "failed"
+    assert client._terminal_sent is True
+    assert any(p.endswith("/fail") for p in seen_paths)
+
+    with pytest.raises(CallbackAlreadySent):
+        await client.fail(_make_dummy_result(job_id, status="failed"))
+    assert JobTerminatedError is not None
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_callback_progress_and_complete_409_raise_job_terminated_error():
+    from callback.client import JobCallbackClient, JobTerminatedError
+
+    job_id = uuid.uuid4()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(409, json={"detail": "Job already cancelled"})
+
+    client = JobCallbackClient(job_id=job_id, base_url="https://api.test", token="secret-token")
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://api.test")
+
+    with pytest.raises(JobTerminatedError):
+        await client.progress(50)
+    assert client._terminal_sent is True
+
+    # New client where 409 happens on complete() locks _terminal_sent
+    client2 = JobCallbackClient(job_id=job_id, base_url="https://api.test", token="secret-token")
+    client2._client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://api.test")
+    with pytest.raises(httpx.HTTPStatusError):
+        await client2.complete(_make_dummy_result(job_id, status="completed"))
+    assert client2._terminal_sent is True
+
+    await client.aclose()
+    await client2.aclose()
