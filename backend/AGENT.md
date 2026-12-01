@@ -24,9 +24,12 @@ This guide outlines rules, architectural constraints, and verification protocols
 
 ### B. Generation Job Lifecycle State Machine (`chk_generation_job_lifecycle`)
 - PostgreSQL table `public.generation_jobs` enforces strict lifecycle constraints:
-  - Jobs that have started (`started_at IS NOT NULL`) **cannot** have status `rejected`. Terminal state must be `failed`.
-  - Only jobs that were never picked up (`started_at IS NULL`) may have status `rejected`.
-- Internal completion/failure endpoints (`complete_job`, `report_fail`, `report_chat_complete` in `app/routes/internal.py`) and `POST /api/maps/{map_id}/jobs/{job_id}/cancel` must lock job rows `FOR UPDATE` inside transactions and strictly uphold this logic before updating `generation_jobs`. `cancel_job` issues best-effort ARQ `abort()` and only deletes an empty draft when `delete_empty_draft=True`, `job_type == "generate"`, and `node_count == 0`.
+  - Jobs that have started (`started_at IS NOT NULL`) **cannot** have status `rejected`. Terminal state must be `failed`, with `progress_percent BETWEEN 0 AND 99`.
+  - Only jobs that were never picked up (`started_at IS NULL`) may have status `rejected` (`progress_percent = 0`).
+- Internal completion/failure endpoints (`complete_job`, `report_fail`, `report_chat_complete` in `app/routes/internal.py`), conflict recovery branches (capping `progress_percent` at `0..99`), replacement helpers (`replace_map_graph`, `replace_node_branch` transitioning displaced pending jobs to `rejected` and running jobs to `failed`), and `cancel_job` must lock job rows `FOR UPDATE` inside transactions and strictly uphold this logic.
+- `report_progress` in `app/routes/internal.py` checks terminal status / `RETURNING` row updates and returns `409 Conflict` when updating an already-terminal job so workers stop promptly.
+- `cancel_job` issues best-effort ARQ `abort()` and intentionally retains empty drafts and Storage objects (`deleted_draft = False`) to eliminate unlocked storage-vs-edit deletion races; `DashboardPage.jsx` filters out empty inactive drafts.
+- `generate`, `regenerate`, and branch regeneration routes catch `ActiveJobAlreadyExists` and translate duplicate concurrent job inserts to HTTP `409 Conflict`.
 
 ### C. Supabase Storage Cleanup & Column Correctness
 - **Table Schema**: Table `public.seed_assets` defines the column as **`storage_key`** (type `TEXT`). Column `storage_path` does **not** exist.
@@ -38,15 +41,18 @@ This guide outlines rules, architectural constraints, and verification protocols
 - Supabase RLS policies on user tables and `search_maps` gate access with `is_active_account()` so suspended or deletion-pending accounts cannot read or mutate data via Data APIs.
 - Users must never be able to inspect, mutate, or delete another user's mind maps or jobs.
 
-### E. Snapshot Schema Alignment & OCC Locks
+### E. Snapshot Schema Alignment, Metadata & OCC Locks
 - Database table `map_snapshots` stores graphs in `graph`, `nodes_snapshot`, and `edges_snapshot` JSONB columns with `version_no`. `create_map_snapshot` requires a valid `map_version` and raises on missing version instead of fabricating a silent fallback. Endpoints must compute and return `nodes_count` and `edges_count`.
-- `GET /api/maps/{id}` returns `version`; `GET /api/maps/{id}/graph` reads version, nodes, and edges inside `conn.transaction(isolation="repeatable_read", readonly=True)`.
-- Graph updates via `PATCH /api/maps/{id}/graph` require `expected_version`, and `regenerate_full` must acquire `lock_map_for_mutation`, persist `base_map_version`, and inspect `('pdf', 'image', 'docx', 'pptx')` seed types. If versions diverge, reject with `409 Conflict` or `conflict_skipped`.
+- `GET /api/maps/{id}` returns `version` and `latest_job_*` metadata; `GET /api/maps/{id}/graph` reads version, nodes, and edges inside `conn.transaction(isolation="repeatable_read", readonly=True)`.
+- Graph updates via `PUT`/`PATCH /api/maps/{id}/graph` (`BatchGraphUpdateRequest`, `MindMapService.batch_update_graph`) reject half-snapshots (`nodes` without `edges` or vice versa) and require non-null `expected_version` on wholesale snapshots (`422`), while preserving internal delta callers (such as `chat/routes.py`).
+- `regenerate_full` and node-level regeneration (`app/services/branch_regen.py::prepare_locked_branch_regeneration`, shared by `maps/routes.py` and `mindmap_service.py`) must acquire `lock_map_for_mutation` **before** reading target/active jobs/nodes/edges, persist `base_map_version`, and inspect `('pdf', 'image', 'docx', 'pptx')` seed types. If versions diverge, reject with `409 Conflict` or `conflict_skipped`.
+- `UpdateMap` (`PATCH /api/maps/{id}`) rejects unsupported `tags`/`theme` fields whether submitted alone or alongside updatable fields (`422`).
 - Restoring a snapshot bumps `map_version` and returns `new_version` so clients can synchronize their OCC refs.
 
-### F. Topological Edge Integrity, Cycle Prevention & Diamond Subtrees
-- `POST /api/maps/{id}/edges` and `PATCH /api/maps/{id}/edges/{edge_id}` (supporting `source_node_id`/`target_node_id` reconnection via `EdgeUpdate`) must acquire `lock_map_for_mutation`, verify same-map endpoint ownership, reject self-loops (`source_node_id == target_node_id`) with HTTP 400, and run `check_edge_creates_cycle` (excluding the updated edge) rejecting cycles with HTTP 400.
-- `DELETE /api/maps/{id}/nodes/{node_id}` must acquire `lock_map_for_mutation`, reject deleting the central root node (`node_type == 'root'`), and use `get_removable_subtree_ids` (shared with `replace_node_branch`) so shared multi-parent diamond descendants and their downstream subtrees remain preserved.
+### F. Topological Edge Integrity, Root Protection & Multi-Parent DAG Branch Regen
+- `POST /api/maps/{id}/edges`, `PATCH /api/maps/{id}/edges/{edge_id}`, `DELETE /api/maps/{id}/edges/{edge_id}`, and public `PUT`/`PATCH /api/maps/{id}/graph` (always running validation regardless of `validate_graph=False`) must acquire `lock_map_for_mutation`, verify same-map endpoint ownership, reject explicit `null` endpoints on `EdgeUpdate`/`BatchEdgeUpdateItem` (`422`), reject self-loops (`source_node_id == target_node_id`), run `check_edge_creates_cycle`, and run `validate_graph_structure` inside the transaction before commit so detaching a node's last parent returns `422 GraphValidationError`.
+- Single-root invariants (`maps/graph_validator.py`, `maps/routes.py`, `chat/routes.py`, `internal.py::reconcile_root_node_types`): `create_node_route`, `update_node_route`, `delete_node_route`, and chat `delete_nodes` check structural zero-in-degree roots (`find_root_node_id` / `is_root_node`) alongside `node_type == 'root'`, blocking root deletion and preventing creation/promotion of a second `'root'` node while keeping legacy all-`'default'` graphs functional.
+- `DELETE /api/maps/{id}/nodes/{node_id}` and `prepare_locked_branch_regeneration` / `replace_node_branch` use `get_removable_subtree_ids` so shared multi-parent diamond descendants (`preserved_descendant_ids`) and their downstream subtrees are included in worker `allowed_node_ids`, skipped during node insertion (with explicit branch-boundary `ValueError` checks), deduplicated against surviving retained edges, and checked with `validate_graph_structure`.
 
 ### G. Chat Action Proposals & Root Node Protection
 - `POST /api/chat/actions/{message_id}/confirm` must reject empty/missing `proposed_action` payloads (`400`) before mutating DB state, and dismissals (`is_confirmed=False`) must execute via atomic conditional `UPDATE ... RETURNING id` returning `409 Conflict` on concurrent execution races.
@@ -80,7 +86,7 @@ This guide outlines rules, architectural constraints, and verification protocols
 
 ### M. Canonical Routing, Queries, Health & Export Safety
 - Generation dispatches solely through `POST /api/maps/{id}/generate` (`quick-generate` is retired); node/snapshot routes must expose single `/api/...` paths without duplicate `/api/api/...` prefixes.
-- List/search queries (`GET /api/maps`, `search_maps`) use `LEFT JOIN LATERAL` with deterministic `, m.id DESC` tie-breaking rather than correlated subqueries, and synchronous chat helpers (`save_message`, `get_paginated_history`, `confirm_proposed_action`) must be offloaded via `asyncio.to_thread`.
+- List, detail, and search queries (`GET /api/maps`, `GET /api/maps/{id}`, `search_maps`) share a `LEFT JOIN LATERAL` projection filtering `job_type IN ('generate', 'regenerate_full', 'regenerate_node')` ordered active-first (`(status IN ('pending', 'running')) DESC, created_at DESC, id DESC`) and returning `latest_job_type` so `chat_turn` jobs never hijack generation routing; synchronous chat helpers (`save_message`, `get_paginated_history`, `confirm_proposed_action`) must be offloaded via `asyncio.to_thread`.
 - Container `HEALTHCHECK` in `backend/Dockerfile` probes `/api/health/ready`.
 - SVG exports (`export_service.py::build_full_graph_svg`) must validate hex color values and XML-escape rendered styling attributes.
 
@@ -108,7 +114,7 @@ python -m ruff format --check .
 # 2. Linting (Must report 0 errors)
 python -m ruff check .
 
-# 3. Static Type Analysis (Must report 0 errors across 52 source files)
+# 3. Static Type Analysis (Must report 0 errors across 53 source files)
 python -m mypy app
 
 # 4. Unit Test Suite (Must report 100% passed)

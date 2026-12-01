@@ -10,13 +10,13 @@ The backend acts as the central orchestrator and security boundary for the syste
 - **Authentication & RBAC**: Dual-Defense architecture combining secure `HttpOnly` session cookies with in-memory Bearer token fallback, optional local JWT (`SUPABASE_JWT_SECRET` enforcing strict `aud`/`iss`/`sub`/`role` or JWKS) verification, bounded 30s token/profile caches invalidated on logout/reset/admin mutations, and stdlib S256 PKCE Google OAuth (`_generate_pkce_pair`). Includes strict role-based access control (`profiles.role` = `user` | `admin`) via `require_admin_role()` and `is_active_account()` RLS gating.
 - **Admin Oversight & Zero Content Access**: Provides user governance (suspension/unsuspension/deletion releasing DB transactions before bounded ARQ polling for vector cleanup) and aggregate-only analytics. Strict privacy rule guarantees admins cannot read user mind maps, nodes, edges, chat threads, or memories. All actions log to `admin_audit_log`.
 - **Long-Term Agent Memory**: Implements REST endpoints for managing `agent_memories` (global & map-scoped), enabling user sovereignty (edit, disable, delete), scoped GDPR JSON export (agent memories; excludes maps, nodes, uploads, and chat transcripts), and internal worker proposals with deduplication.
-- **Data Persistence**: Direct asynchronous PostgreSQL access using `asyncpg` connection pools (`GET /me` local lookups, deterministic `, m.id DESC` paginated `LEFT JOIN LATERAL` map listing/search queries, `GET /api/maps/{id}` exposing `version`, `GET /api/maps/{id}/graph` under `REPEATABLE READ` read-only snapshot isolation, and sync chat operations offloaded via `asyncio.to_thread`). Manages mind maps, nodes, edges, chat threads, version snapshots, agent memories, and background jobs.
-- **Optimistic Concurrency Control (OCC)**: Map graph updates, full/node regenerations (`lock_map_for_mutation` + `base_map_version`), and snapshot creations/restores validate `expected_version`, guaranteeing consistency across concurrent editors without silent overwrites.
-- **Topological Integrity & Layout**: Enforces single-root DAG invariants, preserves shared multi-parent diamond descendants during branch deletions/replacements (`get_removable_subtree_ids`), blocks self-loops and root deletions, checks for cycles under map locks during edge creation and endpoint reconnection (`EdgeUpdate`), computes deterministic Top-to-Bottom tree coordinates (`compute_branch_layout` anchored to persisted targets after OCC checks), and validates/escapes node colors in SVG exports (`build_full_graph_svg`).
+- **Data Persistence**: Direct asynchronous PostgreSQL access using `asyncpg` connection pools (`GET /me` local lookups, unified active-first `LEFT JOIN LATERAL` map listing/detail/search projections excluding `chat_turn` and exposing `latest_job_type`, `GET /api/maps/{id}` exposing `version` + `latest_job_*`, `GET /api/maps/{id}/graph` under `REPEATABLE READ` read-only snapshot isolation, and sync chat operations offloaded via `asyncio.to_thread`). Manages mind maps, nodes, edges, chat threads, version snapshots, agent memories, and background jobs.
+- **Optimistic Concurrency Control (OCC) & Validation**: Map graph updates (`PATCH`/`PUT /api/maps/{id}/graph`) require non-null `expected_version` on wholesale snapshots and reject half-snapshots (`422`); full/node regenerations (`app/services/branch_regen.py::prepare_locked_branch_regeneration`) lock the map before reading graph/active-job state and persist `base_map_version`; `UpdateMap` (`PATCH /api/maps/{id}`) rejects unsupported `tags`/`theme` fields; duplicate concurrent generation/regeneration requests translate `ActiveJobAlreadyExists` to `409`; and snapshot creations/restores guarantee consistency across concurrent editors.
+- **Topological Integrity & Layout**: Enforces single structural root invariants across generated and legacy all-`'default'` graphs, preserves shared multi-parent diamond descendants during branch deletions and regenerations (`preserved_descendant_ids` + `replace_node_branch` edge deduplication and `validate_graph_structure`), blocks self-loops, explicit `null` edge endpoints, and root deletions, validates full graph reachability on edge reconnections (`EdgeUpdate`), single-edge deletions, and public `/graph` writes (`validate_graph_structure`), computes deterministic Top-to-Bottom tree coordinates (`compute_branch_layout` anchored to persisted targets after OCC checks), and validates/escapes node colors in SVG exports (`build_full_graph_svg`).
 - **Redis-Backed Distributed Rate Limiting**: Enforces sliding-window rate limits across multi-instance deployments for generation, chat, and memory proposals, falling back gracefully (`NFR-07`) to a per-process in-memory sliding window when Redis is unavailable.
 - **Dynamic Runtime Pipeline Configuration**: Hot-toggles pipeline flags (`ENABLE_TWO_PASS`, `RESEARCH_ENGINE`, `IMAGE_EXTRACTOR`, model selection) via `/admin/config` and serves them to workers via `/internal/config`.
-- **Storage & Queue Management**: Handles binary uploads (PDF, DOCX, PPTX, images, text) into the private Supabase Storage bucket `seed-assets` under `<user_id>/<map_id>/...`, paginates storage cleanup recursively (`_list_storage_prefix_recursive`) while aborting on discovery/deletion errors (`502`), records `pending_vector_cleanups`, publishes redacted-URL Redis/ARQ jobs, and supports server-side cancellation (`POST /api/maps/{id}/jobs/{job_id}/cancel` with best-effort ARQ `abort()`).
-- **Internal Callbacks**: Exposes token-protected `/internal/jobs/{job_id}/...` and `/internal/chat/{job_id}/complete` endpoints with `FOR UPDATE` locking and `chk_generation_job_lifecycle` enforcement.
+- **Storage & Queue Management**: Handles binary uploads (PDF, DOCX, PPTX, images, text) into the private Supabase Storage bucket `seed-assets` under `<user_id>/<map_id>/...`, paginates storage cleanup recursively (`_list_storage_prefix_recursive`) while aborting on discovery/deletion errors (`502`), records `pending_vector_cleanups`, publishes redacted-URL Redis/ARQ jobs, and supports safe server-side cancellation (`POST /api/maps/{id}/jobs/{job_id}/cancel` with best-effort ARQ `abort()`, returning `deleted_draft=false` so empty drafts stay safely intact and hidden on Dashboard).
+- **Internal Callbacks**: Exposes token-protected `/internal/jobs/{job_id}/...` and `/internal/chat/{job_id}/complete` endpoints with `FOR UPDATE` locking and `chk_generation_job_lifecycle` enforcement (`409` on progress updates to terminal jobs, `progress_percent <= 99` on conflict failures, and `rejected (0)` vs `failed (<= 99)` on displaced jobs).
 
 ---
 
@@ -28,19 +28,21 @@ backend/
 │   ├── main.py               # Application entrypoint & middleware configuration
 │   ├── auth/                 # Authentication services, schemas, and password hashing
 │   ├── chat/                 # Conversational assistant router & action proposal execution
-│   ├── core/                 # Config (settings), Supabase admin client, security helpers
-│   ├── db/                   # Connection pool management and SQL repository queries
 │   ├── contracts/            # Wire contracts (GenerationRequest, FileRef, JobType)
-│   ├── maps/                 # Map CRUD, graph mutation, nodes/edges, OCC graph validator
-│   ├── routes/               # API routers (auth, users, internal worker callbacks)
-│   ├── services/             # ARQ queue dispatcher, worker runner, mindmap service
+│   ├── core/                 # Config (settings), Supabase admin client, security helpers
+│   ├── maps/                 # Map CRUD, graph mutation, nodes/edges, DAG graph validator
+│   ├── memories/             # Legacy/compat memory router module
+│   ├── memory/               # Long-term agent memory CRUD, context assembly, & callback endpoints
+│   ├── routes/               # API routers (admin, auth, users, internal worker callbacks)
+│   ├── services/             # ARQ queue, branch_regen, export_service, generator, mindmap_service, rate_limiter, runner, pipeline_config
 │   ├── snapshots/            # Map snapshot versioning, history, and restore handlers
 │   └── uploads/              # Multipart file ingestion and Supabase Storage cleanup
 ├── db/
-│   ├── schema.sql            # Master PostgreSQL schema definition (tables, RLS, indexes)
-│   └── repository.py         # Asyncpg query repository for maps, nodes, edges, snapshots
+│   ├── connection.py         # asyncpg pool lifecycle & transaction context helpers
+│   ├── models.py             # Domain dataclasses for DB rows & records
+│   └── repository.py         # Asyncpg query repository for maps, nodes, edges, jobs, snapshots
 ├── tests/
-│   └── unit/                 # Pytest unit tests (auth, contracts, storage cleanup)
+│   └── unit/                 # Pytest unit tests (auth, contracts, graph, DAG regen, storage cleanup)
 └── pyproject.toml            # Dependencies, Ruff, Mypy, and Pytest configuration
 ```
 
@@ -60,10 +62,12 @@ backend/
 |---|---|---|
 | `GET` | `/api/maps` | List user-owned mind maps with search and sorting. |
 | `POST` | `/api/maps` | Create draft or manual mind map with optional `purpose` and `seed_url`. |
-| `POST` | `/api/maps/{id}/generate` | Dispatch full-map generation job to worker (canonical generation endpoint). |
-| `POST` | `/api/maps/{id}/jobs/{job_id}/cancel` | Cancel an active job (`rejected`/`failed` + ARQ abort); optionally remove empty draft. |
+| `GET` | `/api/maps/{id}` | Fetch map metadata (`version`, `latest_job_id`, `latest_job_status`, `latest_job_progress`, `latest_job_type`). |
+| `PATCH` | `/api/maps/{id}` | Update map title, description, visibility, or viewport (rejects unsupported `tags`/`theme` with `422`). |
+| `POST` | `/api/maps/{id}/generate` | Dispatch full-map generation job to worker (`409` on duplicate active job). |
+| `POST` | `/api/maps/{id}/jobs/{job_id}/cancel` | Cancel an active job (`rejected`/`failed` + ARQ abort); retains draft safely (`deleted_draft=false`). |
 | `GET` | `/api/maps/{id}/graph` | Fetch nodes, edges, and version under `REPEATABLE READ` read-only isolation. |
-| `PATCH`| `/api/maps/{id}/graph` | Persist node positions & graph with `expected_version` OCC lock. |
+| `PATCH` | `/api/maps/{id}/graph` | Persist node positions & graph with `expected_version` OCC lock (`PUT`/`PATCH` always validate topology). |
 | `POST` | `/api/maps/{id}/nodes` | Add concept node to map. |
 | `PATCH`| `/api/maps/{id}/nodes/{node_id}` | Update node label/description. |
 | `DELETE`| `/api/maps/{id}/nodes/{node_id}` | Delete node and clean up incident edges. |

@@ -30,27 +30,32 @@ This guide outlines rules, architectural constraints, and verification protocols
   - Fall back safely to `/dashboard`.
 
 ### C. Regeneration Safety & Unified Server-Side Cancellation (P0 Invariant)
-- **Never Delete Existing Graphs on Regeneration Error**:
-  - An empty draft creation (`initial_generate`) may safely delete its uncompleted placeholder (`delete_empty_draft: true` when `node_count == 0`) if generation fails or is canceled.
+- **Never Delete Existing Graphs on Regeneration or Cancel**:
+  - `cancel_job` retains empty drafts server-side (`deleted_draft: false`) so concurrent edits and uploaded files can never be wiped by an unlocked race, while `DashboardPage.jsx` filters out empty inactive drafts.
   - Full map regeneration or branch regeneration (`isRegeneration === true` or existing nodes count > 0) **must never** delete the mind map. On failure or cancellation (`delete_empty_draft: false`), the existing graph must remain intact and the view restored to the editor.
-- **Unified Cancel Flow with Confirmation (`GenerationProgressView.jsx`)**:
-  - Present a single Cancel action (`"Cancel generation"` / `"Cancel regeneration"`) that opens an accessible confirmation dialog (`"Keep generating"` / `"Confirm cancel"`) backed by `mindMapService.cancelJob(mapId, jobId, { delete_empty_draft })` (never client-only `"Stop waiting"` messaging), alongside `"Run in background"`.
+- **Unified Cancel Flow, Mid-Dispatch Wait & Poll Recovery (`GenerationProgressView.jsx`)**:
+  - Present a single Cancel action (`"Cancel generation"` / `"Cancel regeneration"`) that opens an accessible confirmation dialog (`"Keep generating"` / `"Confirm cancel"`) backed by `mindMapService.cancelJob(mapId, jobId, { delete_empty_draft })`, alongside `"Run in background"`.
+  - If Cancel is confirmed while initial `generateMap` dispatch is still pending (`dispatchPromiseRef` / `cancelRequestedRef`), await dispatch completion (with `getMapById` fallback) and cancel the server job before calling `onCancel`. If `cancelJob` fails, increment `pollResumeTick` so status polling resumes automatically.
+- **Job-Type-Aware Routing (`DashboardPage.jsx`, `EditorPage.jsx`, `GeneratingPage.jsx`)**:
+  - Only route active `generate` or `regenerate_full` jobs (checking `latest_job_type`) to `/generating` or full-page `GenerationProgressView`; open `chat_turn` and `regenerate_node` jobs directly in `/editor/:id`.
 - **Polled Job Ref Guard**:
   - In `GeneratingPage.jsx`, any job dispatched via `location.state.jobId` must be guarded by `polledJobIdRef` to prevent state transitions from triggering an infinite polling loop.
 - **Explicit Editor Navigation on Completion**:
   - When `job.status === 'completed'`, `GeneratingPage` must navigate to `/editor/${targetMapId}` with `{ replace: true, state: { mode: 'editor' } }` to ensure URL and view state are synchronized.
 
-### D. Topological Graph Fidelity & View Modes
+### D. Topological Graph Fidelity, Structural Root Guards & View Modes
 - React Flow adapters (`src/utils/graphAdapter.js`) must preserve Directed Acyclic Graph (DAG) cross-links without collapsing nodes into single-parent strict trees.
 - Root node must render using `RootNode`, intermediate topics using `BranchNode`, and leaf insights using `ConceptNode`.
+- `src/utils/connectionGuards.js` (`findStructuralRootNode`, `isRootNode`, `isInvalidRootTarget`), `AddNodeDialog.jsx`, `useCanvasState.js`, `EditorWorkspace.jsx`, and `OutlineView.jsx` must identify a unique zero-in-degree structural root even on legacy all-`'default'` maps, hide `"Root"` whenever `availableNodes.length > 0`, default parent selection cleanly, and reject root deletion or incoming edges to root.
 - Visual Canvas mode and Outline mode (`OutlineView.jsx`) must stay in sync. Outline traversal must be cycle-safe and handle secondary roots for disconnected components.
 
-### E. Optimistic Updates, Concurrency Control & Navigation Flush
-- Graph autosave (`PATCH /api/maps/{id}/graph`) must pass `expected_version` to uphold OCC and block graph saves when version is unavailable (`mapVersionRef.current === null`).
+### E. Serialized Autosave Queue, Concurrency Control & Navigation Flush
+- `useSaveStatus.js` must serialize overlapping `scheduleSave` / `flushSave` / `retry` calls via `activeSavePromiseRef` + `rerunRequestedRef` so subsequent edits wait for any in-flight save and send the latest acknowledged `expected_version`.
+- `EditorWorkspace.jsx` must route Add Node (`handleAddNodeConfirm`) and edge edits (`handleSaveEdge`, `handleDeleteEdge`, `handleNodeSelect`) through the unified autosave queue rather than firing competing direct `createNode`/`createEdge` HTTP mutations, blocking graph saves when version is unavailable (`mapVersionRef.current === null`).
 - Completing in-editor regeneration (`EditorPage.handleRegenerationComplete`) or restoring a snapshot (`POST /api/maps/{id}/snapshots/{id}/restore`) must synchronize `mapVersion` / `mapVersionRef.current` with the server version to avoid 409 conflicts on subsequent edits.
-- `EditorWorkspace.handleBack` must await `autosave.flushSave()` when `hasUserEditedRef.current || autosave.hasPendingSave()` is true and block navigation with an error toast if saving fails; `EditorPage` window focus revalidation must skip destructive overwrites when local edits are dirty (`onDirtyChange`).
+- `EditorWorkspace.handleBack` must await `autosave.flushSave()` when `hasUserEditedRef.current || autosave.hasPendingSave()` is true (deduplicated via `backRequestSeqRef`) and block navigation with an error toast if saving fails; `EditorPage` window focus revalidation must skip destructive overwrites when local edits are dirty (`onDirtyChange`).
 - Dashboard pagination (`MindMapContext.loadMoreMaps` + `"Load more maps"`) appends deduplicated `limit=20` pages by offset.
-- Failed edge or node creation must immediately roll back optimistic canvas updates and display a user-facing toast alert.
+- Failed edits must surface error feedback and retain/recover local state cleanly without silent corruption.
 
 ### F. Layout & Flyout Positioning
 - Floating inspector cards (`.node-inspector-flyout`, `.edge-inspector-flyout`) must be positioned at `top: 72px` or below with `max-height: calc(100vh - 96px)` to avoid being clipped behind the 56px editor navigation bar (`CanvasTopBar`).

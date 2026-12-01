@@ -7,16 +7,16 @@ This guide outlines rules, architectural constraints, and verification protocols
 ## 1. Scope & System Boundaries
 
 - **Decoupled Architecture**: The worker is completely isolated from PostgreSQL and Supabase credentials. It never connects directly to the application database.
-- **Queue Consumer**: The entrypoint is `mindmap_llm.worker.tasks.generate_mindmap`, driven by ARQ listening on Upstash Redis.
-- **Reporting via Callbacks**: All progress updates (0% to 100%) and terminal results (`complete` or `fail`) are reported back to the FastAPI backend via signed HTTP callbacks (`mindmap_llm.callback.client.CallbackClient`).
+- **Queue Consumer**: Primary entrypoints in `mindmap_llm.worker.tasks` (`generate_mindmap`, `regenerate_mindmap`, `regenerate_node_task`, `chat_turn_task`, `delete_account_map_vectors`) are driven by ARQ listening on Upstash Redis (`WorkerSettings.allow_abort_jobs = True`).
+- **Reporting via Callbacks**: All progress updates (0% to 100%) and terminal results (`complete` or `fail`) are reported back to the FastAPI backend via signed HTTP callbacks (`mindmap_llm.callback.client.JobCallbackClient`).
 
 ---
 
 ## 2. Non-Negotiable Invariants
 
-### A. Topological Graph Integrity (DR-01 to DR-04)
-- **Root Node Constraint (DR-02)**: A mind map must contain **exactly one** root node (in-degree = 0).
-- **DAG with Cross-Links**: Mind maps are directed acyclic graphs. Cross-links (nodes with in-degree > 1) are intentional and must **never** be pruned or flattened into strict single-parent trees.
+### A. Topological Graph Integrity (DR-01 to DR-04) & DAG Branch Preservation
+- **Root Node Constraint (DR-02)**: A mind map must contain **exactly one** root node (in-degree = 0). Single-pass and two-pass prompts (`orchestration/prompts.py`) as well as `merge_expanded_branches` (`orchestration/expansion.py`) must emit `"node_type": "root"` on the global root.
+- **DAG with Cross-Links & Shared Descendant Regeneration**: Mind maps are directed acyclic graphs. Cross-links (nodes with in-degree > 1) are intentional and must **never** be pruned or flattened into strict single-parent trees. During `JobType.REGENERATE_NODE`, `_run_regenerate_node` (`worker/tasks.py`) merges `branch_context.preserved_descendant_ids` into `allowed_node_ids` so regenerated branches can reference shared multi-parent descendants without failing branch-boundary validation.
 - **Reachability (DR-03)**: Every non-root node must be reachable via directed edges originating from the root.
 - **Unique Node IDs (DR-01)**: All node IDs in `NodeDraft` must be distinct.
 - **Strict Validation**: LangGraph validation node (`mindmap_llm.validation.schema.validate_draft`) enforces these rules; `_validate_single_root` performs Kahn cycle detection and directed BFS reachability so no disconnected components or isolated cycles slip past validation. If validation fails, it triggers the retry loop up to `MAX_GENERATION_RETRIES`.
@@ -34,7 +34,7 @@ This guide outlines rules, architectural constraints, and verification protocols
 
 ### D. Terminal Callback Guarantee & Cancellation Propagation
 - A job must **never** terminate without delivering a terminal status callback to the backend unless the job was already terminated/cancelled on the backend.
-- `JobCallbackClient` keeps `_terminal_sent = False` if both Redis replay enqueueing and HTTP terminal delivery fail (preserving `fail()` fallback), while HTTP `409` from `progress()` / `_send_result` and pre-flight `check_status()` (`already_terminal`) raise/abort via `JobTerminatedError` so cancelled jobs stop promptly without overwriting backend status.
+- `WorkerSettings.allow_abort_jobs = True` (`worker/settings.py`) enables ARQ cancellation checks, `JobCallbackClient` keeps `_terminal_sent = False` if both Redis replay enqueueing and HTTP terminal delivery fail (preserving `fail()` fallback), and `progress()` treats both HTTP `404` (deleted draft) and `409` (terminal job) — alongside `_send_result` `409` and pre-flight `check_status()` (`already_terminal`) — as `JobTerminatedError` so cancelled jobs abort cleanly without burning provider tokens or overwriting backend state.
 - `worker/tasks.py` contains exception handling (`except Exception as exc:`) that guarantees an HTTP `fail(result)` callback is dispatched with an error message and retryable flag when uncancelled jobs crash.
 
 ### E. Abstract-Aware Token Budgeting (Preventing HTTP 413)

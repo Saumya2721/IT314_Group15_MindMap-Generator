@@ -54,7 +54,11 @@ Sprint 3 deliverables are fully implemented, audited, and verified across all la
 - **Multi-Format Export Engine**: Export mind maps to high-resolution PNG (transparent, dark, light), paginated vector PDF (A4/Letter), and structured Markdown outlines.
 - **LLM Pipeline Hardening**: Abstract-aware token budgeting (reducing PDF prompts from ~12k to ~3.2k tokens), Groq OTPM rate-limit clamping, safe callback error handling, and optional two-pass hierarchical branch expansion.
 - **Authentication & OAuth**: Dual-defense HttpOnly cookie + tab-scoped session authentication with bounded 30s token/profile caching, optional local `SUPABASE_JWT_SECRET` (strict `aud`/`iss`/`sub`/`role`) / JWKS verification, `is_active_account()` RLS gating on user tables, and Google OAuth using stdlib S256 PKCE verifier generation and persistence.
-- **Reliability & Server-Side Cancellation**: Unified generation/regeneration **Cancel** with confirmation (`POST /api/maps/{id}/jobs/{job_id}/cancel` with best-effort ARQ abort), `REPEATABLE READ` read-only graph snapshot loads, `pending_vector_cleanups` retry durability on map/account deletion, Dashboard offset pagination (`"Load more maps"`), and Editor Back-button autosave flush guards.
+- **Reliability, Graph Integrity & Safe Cancellation**:
+  - Serialized autosave queue (`useSaveStatus`) and unified node/edge persistence in `EditorWorkspace` preventing concurrent OCC `expected_version` races, with Back-button `flushSave()` guards.
+  - Strict structural root protection across generated and legacy all-`default` graphs, transaction-locked edge/batch graph topology validation (blocking detached orphans, explicit-`null` edge endpoints, and unversioned wholesale overwrites), and full multi-parent DAG branch regeneration preserving shared descendants (`preserved_descendant_ids`).
+  - Safe server-side cancellation (`POST /api/maps/{id}/jobs/{job_id}/cancel` retaining empty drafts safely while Dashboard hides inactive empty drafts), mid-dispatch Cancel waiting + poll recovery on cancel errors, ARQ `allow_abort_jobs=True` with worker `404`/`409` abort, `ActiveJobAlreadyExists` `409` translation, lifecycle-safe `0..99%` failure transitions, and `latest_job_type` routing excluding `chat_turn` from Dashboard generator redirects.
+  - `REPEATABLE READ` graph snapshot loads, `pending_vector_cleanups` recording on map/account deletion, and Dashboard offset pagination (`"Load more maps"`).
 
 ---
 
@@ -65,9 +69,10 @@ Sprint 3 deliverables are fully implemented, audited, and verified across all la
 | `backend/` | FastAPI REST API, PostgreSQL (`asyncpg`), Supabase Auth & Storage, and job queue dispatching. |
 | `llm/` | Detached ARQ background worker, LangGraph state machine, Pinecone vector store, and Groq/Llama/Qwen models. |
 | `frontend/` | React 18 SPA (Vite), `@xyflow/react` interactive canvas, Outline view, and Warm Editorial Studio design system. |
-| `supabase/` | PostgreSQL schema migrations, RLS security policies, and storage bucket configuration. |
+| `supabase/` | PostgreSQL schema migrations, RLS security policies, pgTAP tests, and storage bucket configuration. |
 | `docs/requirements/` | Requirements, user stories (US-01 through US-10), stakeholder analysis, and sprint tracking. |
 | `docs/engineering/` | System architecture, testing strategies, and coding rules. |
+| `docs/pending-and-deferred-issues.md` | Tracked post-deployment deferred items, open schema/contract gaps, and staging verification checklist. |
 
 ---
 
