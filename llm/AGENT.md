@@ -19,7 +19,7 @@ This guide outlines rules, architectural constraints, and verification protocols
 - **DAG with Cross-Links**: Mind maps are directed acyclic graphs. Cross-links (nodes with in-degree > 1) are intentional and must **never** be pruned or flattened into strict single-parent trees.
 - **Reachability (DR-03)**: Every non-root node must be reachable via directed edges originating from the root.
 - **Unique Node IDs (DR-01)**: All node IDs in `NodeDraft` must be distinct.
-- **Strict Validation**: LangGraph validation node (`mindmap_llm.validation.schema.validate_structure`) enforces these rules. If validation fails, it triggers the retry loop up to `MAX_GENERATION_RETRIES`.
+- **Strict Validation**: LangGraph validation node (`mindmap_llm.validation.schema.validate_draft`) enforces these rules; `_validate_single_root` performs Kahn cycle detection and directed BFS reachability so no disconnected components or isolated cycles slip past validation. If validation fails, it triggers the retry loop up to `MAX_GENERATION_RETRIES`.
 
 ### B. Safe Decision Model Degradation (NFR-07)
 - The decision model (Jev / System One) is used strictly for fast classification and candidate reranking, never for content generation.
@@ -32,9 +32,10 @@ This guide outlines rules, architectural constraints, and verification protocols
 - RAG embeddings are isolated using per-map namespaces (`namespace = str(map_id)`).
 - Chunks from one mind map must never contaminate queries from another.
 
-### D. Terminal Callback Guarantee
-- A job must **never** terminate without delivering a terminal status callback to the backend.
-- `worker/tasks.py` contains a top-level exception catch-all (`except Exception as exc:`) that guarantees an HTTP `fail(result)` callback is dispatched with an error message and retryable flag. If callback delivery itself raises an error, it is caught to avoid leaving jobs stuck in PostgreSQL `running` state.
+### D. Terminal Callback Guarantee & Cancellation Propagation
+- A job must **never** terminate without delivering a terminal status callback to the backend unless the job was already terminated/cancelled on the backend.
+- `JobCallbackClient` keeps `_terminal_sent = False` if both Redis replay enqueueing and HTTP terminal delivery fail (preserving `fail()` fallback), while HTTP `409` from `progress()` / `_send_result` and pre-flight `check_status()` (`already_terminal`) raise/abort via `JobTerminatedError` so cancelled jobs stop promptly without overwriting backend status.
+- `worker/tasks.py` contains exception handling (`except Exception as exc:`) that guarantees an HTTP `fail(result)` callback is dispatched with an error message and retryable flag when uncancelled jobs crash.
 
 ### E. Abstract-Aware Token Budgeting (Preventing HTTP 413)
 - Long document uploads (PDFs, raw notes) must never be injected raw into generation prompts.
@@ -69,6 +70,7 @@ This guide outlines rules, architectural constraints, and verification protocols
 - The research loop must be bounded: at most 2 research rounds and $\le 10\text{s}$ total execution budget.
 - All external tool calls must enforce $\le 5\text{s}$ individual timeouts and query the 1-hour Redis result cache (`research:cache:<hash>`).
 - If research fails or times out, the pipeline must continue in degraded mode, flagging `state["research_degraded"] = True`.
+- Web Page Reader (`tools/web_reader.py`) uses `_collect_inline` inside `<p>`/`<div>`/`<section>`/`<article>` nodes to preserve inline text and `.tail` fragments while recursing block children.
 
 ### L. Long-Term Memory Extraction & Prompt Budget (S3-L3)
 - Post-turn memory proposals to `POST /internal/memory/propose` must deduplicate normalized text and calculate importance decay.
@@ -94,15 +96,15 @@ Before finalizing any changes to `llm/`, execute all four quality gates:
 
 ```powershell
 # 1. Format check
-python -m ruff format --check mindmap_llm
+python -m ruff format --check .
 
 # 2. Linter check (Must report 0 errors)
-python -m ruff check mindmap_llm
+python -m ruff check .
 
-# 3. Static Type Analysis (Must report 0 issues across 44 source files)
+# 3. Static Type Analysis (Must report 0 issues across 97 source files)
 python -m mypy mindmap_llm
 
-# 4. Unit Test Suite (Must report 100% passed across 35 test files)
+# 4. Unit Test Suite (Must report 100% passed)
 python -m pytest tests -q
 ```
 

@@ -29,10 +29,12 @@ This guide outlines rules, architectural constraints, and verification protocols
   - Must reject protocol-relative URLs (`//evil.com`) and absolute schemes (`https://`).
   - Fall back safely to `/dashboard`.
 
-### C. Regeneration Safety & Non-Destructive Cancellation (P0 Invariant)
+### C. Regeneration Safety & Unified Server-Side Cancellation (P0 Invariant)
 - **Never Delete Existing Graphs on Regeneration Error**:
-  - An empty draft creation (`initial_generate`) may safely delete its uncompleted placeholder if generation fails or is canceled.
-  - Full map regeneration or branch regeneration (`isRegeneration === true` or existing nodes count > 0) **must never** delete the mind map. On failure or cancellation, the existing graph must remain intact and the view restored to the editor.
+  - An empty draft creation (`initial_generate`) may safely delete its uncompleted placeholder (`delete_empty_draft: true` when `node_count == 0`) if generation fails or is canceled.
+  - Full map regeneration or branch regeneration (`isRegeneration === true` or existing nodes count > 0) **must never** delete the mind map. On failure or cancellation (`delete_empty_draft: false`), the existing graph must remain intact and the view restored to the editor.
+- **Unified Cancel Flow with Confirmation (`GenerationProgressView.jsx`)**:
+  - Present a single Cancel action (`"Cancel generation"` / `"Cancel regeneration"`) that opens an accessible confirmation dialog (`"Keep generating"` / `"Confirm cancel"`) backed by `mindMapService.cancelJob(mapId, jobId, { delete_empty_draft })` (never client-only `"Stop waiting"` messaging), alongside `"Run in background"`.
 - **Polled Job Ref Guard**:
   - In `GeneratingPage.jsx`, any job dispatched via `location.state.jobId` must be guarded by `polledJobIdRef` to prevent state transitions from triggering an infinite polling loop.
 - **Explicit Editor Navigation on Completion**:
@@ -43,9 +45,11 @@ This guide outlines rules, architectural constraints, and verification protocols
 - Root node must render using `RootNode`, intermediate topics using `BranchNode`, and leaf insights using `ConceptNode`.
 - Visual Canvas mode and Outline mode (`OutlineView.jsx`) must stay in sync. Outline traversal must be cycle-safe and handle secondary roots for disconnected components.
 
-### E. Optimistic Updates & Concurrency Control
-- Graph autosave (`PATCH /api/maps/{id}/graph`) must pass `expected_version` to uphold OCC.
-- Restoring a snapshot must update `mapVersionRef.current` with the new version returned by the server to avoid 409 conflicts on subsequent edits.
+### E. Optimistic Updates, Concurrency Control & Navigation Flush
+- Graph autosave (`PATCH /api/maps/{id}/graph`) must pass `expected_version` to uphold OCC and block graph saves when version is unavailable (`mapVersionRef.current === null`).
+- Completing in-editor regeneration (`EditorPage.handleRegenerationComplete`) or restoring a snapshot (`POST /api/maps/{id}/snapshots/{id}/restore`) must synchronize `mapVersion` / `mapVersionRef.current` with the server version to avoid 409 conflicts on subsequent edits.
+- `EditorWorkspace.handleBack` must await `autosave.flushSave()` when `hasUserEditedRef.current || autosave.hasPendingSave()` is true and block navigation with an error toast if saving fails; `EditorPage` window focus revalidation must skip destructive overwrites when local edits are dirty (`onDirtyChange`).
+- Dashboard pagination (`MindMapContext.loadMoreMaps` + `"Load more maps"`) appends deduplicated `limit=20` pages by offset.
 - Failed edge or node creation must immediately roll back optimistic canvas updates and display a user-facing toast alert.
 
 ### F. Layout & Flyout Positioning
@@ -67,6 +71,7 @@ This guide outlines rules, architectural constraints, and verification protocols
 - Edge adapters in `src/utils/graphAdapter.js` must specify `sourceHandle: 'source-bottom'` and `targetHandle: 'target-top'`.
 - All custom node components (`RootNode`, `BranchNode`, `ConceptNode`) must expose `<Handle id="source-bottom" position={Position.Bottom} />` and `<Handle id="target-top" position={Position.Top} />`.
 - Fallback layouts must group nodes by depth level along $Y$ ($y = 80 + \text{depth} \times 200$) and space sibling nodes horizontally along $X$.
+- Manual child/sibling placement in `src/components/canvas/useCanvasState.js` (`calculateChildPosition`, `calculateSiblingPosition`) must preserve Top-to-Bottom alignment (`parentY + 200` for new child nodes, `+300` horizontal spacing along $X$ for sibling nodes).
 
 ---
 

@@ -54,7 +54,7 @@ The worker is completely decoupled from PostgreSQL and Supabase. The backend own
 - MIME-type extractor registry (`ingestion/extractors/registry.py`) providing unified interfaces across formats.
 - Cloud Vision Extractor: Google Gemini Flash vision model (`gemini-3.8-flash`) as primary image parser with automatic PyTesseract fallback.
 - Document Parsers: Native DOCX (`python-docx`) and PPTX (`python-pptx`) extraction preserving headings and slide hierarchies.
-- SSRF-Guarded Page Reader: Fetches and converts web pages to clean Markdown with private IP blocklists, $\le 3$ redirects, $\le 1\text{ MB}$ payload cap, and $5\text{s}$ timeout.
+- SSRF-Guarded Page Reader: Fetches and converts web pages to clean Markdown with private IP blocklists, $\le 3$ redirects, $\le 1\text{ MB}$ payload cap, $5\text{s}$ timeout, and recursive inline formatting collection (`_collect_inline`) preserving text and `.tail` segments across nested markup (`<strong>`, `<em>`, `<a>`, `<br>`).
 
 ### 6. New Research Tools (`S3-T1`, `S3-T3`)
 - Wikipedia API Tool: Fetches article summaries and hierarchical section outlines for topic seeds.
@@ -80,7 +80,7 @@ Allows users to select an existing concept on the canvas and regenerate only tha
 - **Abstract-Aware Compaction (`format_seed_content`)**: Identifies titles, abstracts, and key section headings in long academic PDFs, compressing raw 12k+ token prompts into ~3.2k tokens to prevent HTTP 413 Payload Too Large errors.
 - **Groq OTPM Clamping (`groq_provider.py`)**: Clamps requested output tokens to 900 for Qwen 27B on-demand models to respect Groq's 1,000 OTPM limit and prevent HTTP 429 Rate Limit Exceeded errors.
 - **Edge Label Guarantee**: Automatically infers or defaults edge relationship labels to `"relates to"` if omitted, ensuring all edges render meaningful taxonomy badges.
-- **Terminal Delivery Safety**: `tasks._send_terminal` wraps completion callbacks with error recovery so callback network blips never leave jobs stuck in `running` status in PostgreSQL.
+- **Terminal Delivery & Cancellation Safety**: `JobCallbackClient` locks `_terminal_sent` only after delivery succeeds, Redis replay queueing succeeds, or the backend returns HTTP `409` (so `tasks._send_terminal` still runs `fail()` fallback when both Redis replay and HTTP delivery fail). Pre-flight `check_status()` and HTTP `409` `progress()` responses abort cancelled jobs cleanly via `JobTerminatedError`.
 - **Configurable Two-Pass Generation**: Full two-pass generation pipeline (Outline Generation → Parallel Branch Expansion → Graph Synthesis) available via `ENABLE_TWO_PASS=True`.
 
 ---
@@ -103,7 +103,7 @@ The pipeline runs through `orchestration.graph.run_generation`, reporting real-t
 2. **Classify Routing (20%)**: Decision model determines detail level (`overview`, `balanced`, `detailed`) and tool usage (`web_search`, `arxiv_search`).
 3. **Retrieve (40%)**: Performs hybrid dense + sparse vector search in Pinecone and reranks candidates.
 4. **Generate (70%)**: LLM synthesizes structured JSON node/edge mind map hierarchy.
-5. **Validate (85%)**: Validates schema rules (DR-01 through DR-04: single root, acyclic reachability, unique IDs). Retries up to `MAX_GENERATION_RETRIES` on schema errors.
+5. **Validate (85%)**: Validates schema rules (DR-01 through DR-04: single root, Kahn cycle rejection & full directed reachability from root, unique IDs). Retries up to `MAX_GENERATION_RETRIES` on schema errors.
 6. **Finalize (100%)**: Prepares wire contract drafts (`NodeDraft`, `EdgeDraft`) and reports completion.
 
 ---

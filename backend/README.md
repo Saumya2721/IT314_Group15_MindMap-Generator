@@ -7,17 +7,16 @@ FastAPI service powering the Mind Map Generator. Handles user authentication, da
 ## Architecture & Responsibilities
 
 The backend acts as the central orchestrator and security boundary for the system:
-- **Authentication & RBAC**: Dual-Defense architecture combining secure `HttpOnly` session cookies with in-memory Bearer token fallback. Integrated with Supabase GoTrue Auth and PKCE Google OAuth with secure verifier persistence. Includes strict role-based access control (`profiles.role` = `user` | `admin`) via `require_admin_role()`.
-- **Admin Oversight & Zero Content Access**: Provides user governance (suspension/unsuspension/deletion) and aggregate-only analytics. Strict privacy rule guarantees admins cannot read user mind maps, nodes, edges, chat threads, or memories. All actions log to `admin_audit_log`.
-- **Long-Term Agent Memory**: Implements REST endpoints for managing `agent_memories` (global & map-scoped), enabling user sovereignty (edit, disable, delete), full GDPR JSON bundle export, and internal worker proposals with deduplication.
-- **Data Persistence**: Direct asynchronous PostgreSQL access using `asyncpg` connection pools. Manages mind maps, nodes, edges, chat threads, version snapshots, agent memories, and background jobs.
-- **Optimistic Concurrency Control (OCC)**: Map graph updates and restores validate `expected_version`, guaranteeing consistency across concurrent editors without silent overwrites.
-- **Topological Integrity & Layout**: Enforces single-root DAG invariants, blocks self-loops, checks for cycles during edge modifications, prevents central root node deletion, and computes deterministic Top-to-Bottom tree coordinates with zero collisions.
-- **Redis-Backed Distributed Rate Limiting**: Enforces sliding-window rate limits across multi-instance deployments for generation, chat, and memory proposals.
+- **Authentication & RBAC**: Dual-Defense architecture combining secure `HttpOnly` session cookies with in-memory Bearer token fallback, optional local JWT (`SUPABASE_JWT_SECRET` enforcing strict `aud`/`iss`/`sub`/`role` or JWKS) verification, bounded 30s token/profile caches invalidated on logout/reset/admin mutations, and stdlib S256 PKCE Google OAuth (`_generate_pkce_pair`). Includes strict role-based access control (`profiles.role` = `user` | `admin`) via `require_admin_role()` and `is_active_account()` RLS gating.
+- **Admin Oversight & Zero Content Access**: Provides user governance (suspension/unsuspension/deletion releasing DB transactions before bounded ARQ polling for vector cleanup) and aggregate-only analytics. Strict privacy rule guarantees admins cannot read user mind maps, nodes, edges, chat threads, or memories. All actions log to `admin_audit_log`.
+- **Long-Term Agent Memory**: Implements REST endpoints for managing `agent_memories` (global & map-scoped), enabling user sovereignty (edit, disable, delete), scoped GDPR JSON export (agent memories; excludes maps, nodes, uploads, and chat transcripts), and internal worker proposals with deduplication.
+- **Data Persistence**: Direct asynchronous PostgreSQL access using `asyncpg` connection pools (`GET /me` local lookups, deterministic `, m.id DESC` paginated `LEFT JOIN LATERAL` map listing/search queries, `GET /api/maps/{id}` exposing `version`, `GET /api/maps/{id}/graph` under `REPEATABLE READ` read-only snapshot isolation, and sync chat operations offloaded via `asyncio.to_thread`). Manages mind maps, nodes, edges, chat threads, version snapshots, agent memories, and background jobs.
+- **Optimistic Concurrency Control (OCC)**: Map graph updates, full/node regenerations (`lock_map_for_mutation` + `base_map_version`), and snapshot creations/restores validate `expected_version`, guaranteeing consistency across concurrent editors without silent overwrites.
+- **Topological Integrity & Layout**: Enforces single-root DAG invariants, preserves shared multi-parent diamond descendants during branch deletions/replacements (`get_removable_subtree_ids`), blocks self-loops and root deletions, checks for cycles under map locks during edge creation and endpoint reconnection (`EdgeUpdate`), computes deterministic Top-to-Bottom tree coordinates (`compute_branch_layout` anchored to persisted targets after OCC checks), and validates/escapes node colors in SVG exports (`build_full_graph_svg`).
+- **Redis-Backed Distributed Rate Limiting**: Enforces sliding-window rate limits across multi-instance deployments for generation, chat, and memory proposals, falling back gracefully (`NFR-07`) to a per-process in-memory sliding window when Redis is unavailable.
 - **Dynamic Runtime Pipeline Configuration**: Hot-toggles pipeline flags (`ENABLE_TWO_PASS`, `RESEARCH_ENGINE`, `IMAGE_EXTRACTOR`, model selection) via `/admin/config` and serves them to workers via `/internal/config`.
-- **Storage Management**: Handles binary uploads (PDF, DOCX, PPTX, images, text) into the private Supabase Storage bucket `seed-assets` under `<user_id>/<map_id>/...` and cleans them up transactionally on map deletion.
-- **Queue Dispatcher**: Publishes `GenerationRequest` jobs to Upstash Redis for asynchronous execution by the detached ARQ worker service (`llm/`).
-- **Internal Callbacks**: Exposes token-protected `/internal/jobs/{job_id}/...` endpoints for progress updates, node/edge draft persistence, and job completion from the worker.
+- **Storage & Queue Management**: Handles binary uploads (PDF, DOCX, PPTX, images, text) into the private Supabase Storage bucket `seed-assets` under `<user_id>/<map_id>/...`, paginates storage cleanup recursively (`_list_storage_prefix_recursive`) while aborting on discovery/deletion errors (`502`), records `pending_vector_cleanups`, publishes redacted-URL Redis/ARQ jobs, and supports server-side cancellation (`POST /api/maps/{id}/jobs/{job_id}/cancel` with best-effort ARQ `abort()`).
+- **Internal Callbacks**: Exposes token-protected `/internal/jobs/{job_id}/...` and `/internal/chat/{job_id}/complete` endpoints with `FOR UPDATE` locking and `chk_generation_job_lifecycle` enforcement.
 
 ---
 
@@ -61,7 +60,9 @@ backend/
 |---|---|---|
 | `GET` | `/api/maps` | List user-owned mind maps with search and sorting. |
 | `POST` | `/api/maps` | Create draft or manual mind map with optional `purpose` and `seed_url`. |
-| `POST` | `/api/maps/{id}/generate` | Dispatch full-map generation job to worker. |
+| `POST` | `/api/maps/{id}/generate` | Dispatch full-map generation job to worker (canonical generation endpoint). |
+| `POST` | `/api/maps/{id}/jobs/{job_id}/cancel` | Cancel an active job (`rejected`/`failed` + ARQ abort); optionally remove empty draft. |
+| `GET` | `/api/maps/{id}/graph` | Fetch nodes, edges, and version under `REPEATABLE READ` read-only isolation. |
 | `PATCH`| `/api/maps/{id}/graph` | Persist node positions & graph with `expected_version` OCC lock. |
 | `POST` | `/api/maps/{id}/nodes` | Add concept node to map. |
 | `PATCH`| `/api/maps/{id}/nodes/{node_id}` | Update node label/description. |
@@ -75,8 +76,7 @@ backend/
 | `POST` | `/api/maps/{id}/snapshots/{snapshot_id}/restore` | Rollback map graph to previous version snapshot. |
 | `GET` | `/api/maps/{id}/chat` | Fetch conversation history for map assistant. |
 | `POST` | `/api/maps/{id}/chat` | Send query or refinement instruction to assistant. |
-| `POST` | `/api/maps/{id}/chat/{message_id}/confirm` | Execute proposed graph delta modifications. |
-| `POST` | `/api/maps/{id}/chat/{message_id}/dismiss` | Reject and dismiss proposed graph action. |
+| `POST` | `/api/chat/actions/{message_id}/confirm` | Confirm (`is_confirmed=true`) or atomically dismiss (`is_confirmed=false`) a proposed chat action (`400` on empty proposal, `409` on race). |
 
 ### Long-Term Agent Memory
 | Method | Endpoint | Description |
@@ -122,8 +122,9 @@ SUPABASE_URL=https://<your-project>.supabase.co
 SUPABASE_ANON_KEY=eyJ...
 SUPABASE_SERVICE_ROLE_KEY=eyJ...
 REDIS_URL=rediss://default:...@...upstash.io:6379
-JWT_SECRET=your-secure-jwt-secret
-INTERNAL_API_SECRET=your-worker-callback-secret
+INTERNAL_SERVICE_KEY=your-worker-callback-secret
+# Optional: enable local HS256 JWT verification instead of JWKS/GoTrue roundtrips
+SUPABASE_JWT_SECRET=your-supabase-jwt-secret
 ```
 
 ### 3. Running the Server
@@ -144,7 +145,7 @@ python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
 - API Base: `http://localhost:8000`
 - Interactive OpenAPI Docs: `http://localhost:8000/docs`
-- Health Check: `http://localhost:8000/api/health`
+- Liveness / Readiness Checks: `http://localhost:8000/api/health` and `http://localhost:8000/api/health/ready` (`Dockerfile` `HEALTHCHECK`)
 
 ---
 
@@ -154,14 +155,14 @@ All quality gates must pass before submitting changes:
 
 ```bash
 # 1. Format check
-python -m ruff format --check app
+python -m ruff format --check .
 
 # 2. Linter check
-python -m ruff check app
+python -m ruff check .
 
 # 3. Static type analysis
 python -m mypy app
 
 # 4. Unit test suite
-python -m pytest tests -q
+python -m pytest tests/unit -q
 ```
