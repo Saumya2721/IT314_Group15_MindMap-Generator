@@ -8,7 +8,9 @@ import os
 from unittest.mock import patch
 
 import pytest
+import tracing as tracing_module
 from config import LangSmithConfig, Settings
+from langsmith.address import resolve_destination
 from tracing import annotate_current_span, configure_langsmith, trace_span
 from worker.settings import WorkerSettings
 from worker.tasks import (
@@ -152,3 +154,55 @@ def test_instrumented_extractors_and_tools_decorated():
     assert callable(extract_memories_from_interaction)
     assert callable(trim_history_to_budget)
     assert callable(assemble_chat_context)
+
+
+def test_configure_langsmith_agent_mode_omits_project_vars(monkeypatch):
+    monkeypatch.setattr(tracing_module, "_configured", False)
+    env = {
+        "LANGSMITH_TRACING": "true",
+        "LANGSMITH_ENDPOINT": "https://api.smith.langchain.com",
+        "LANGSMITH_API_KEY": "ls-test-key",
+        "LANGSMITH_AGENT_ID": "mindweave-dev",
+        "LANGSMITH_AGENT_ENVIRONMENT": "PRODUCTION",
+        # Pre-populated conflicting project vars must be cleared
+        "LANGSMITH_PROJECT": "stale-project",
+        "LANGCHAIN_PROJECT": "stale-project",
+    }
+    with patch.dict(os.environ, env, clear=True):
+        cfg = LangSmithConfig()
+        assert cfg.agent_id == "mindweave-dev"
+        configure_langsmith(cfg)
+
+        assert os.environ["LANGSMITH_AGENT_ID"] == "mindweave-dev"
+        assert os.environ["LANGSMITH_AGENT_ENVIRONMENT"] == "PRODUCTION"
+        assert "LANGSMITH_PROJECT" not in os.environ
+        assert "LANGCHAIN_PROJECT" not in os.environ
+
+        project, address = resolve_destination()
+        assert project is None
+        assert address == {"kind": "AGENT", "id": "mindweave-dev", "environment": "PRODUCTION"}
+
+
+def test_configure_langsmith_project_mode_omits_agent_vars(monkeypatch):
+    monkeypatch.setattr(tracing_module, "_configured", False)
+    env = {
+        "LANGSMITH_TRACING": "true",
+        "LANGSMITH_ENDPOINT": "https://api.smith.langchain.com",
+        "LANGSMITH_API_KEY": "ls-test-key",
+        "LANGSMITH_PROJECT": "mindweave-prod",
+        # Stale half-address var without LANGSMITH_AGENT_ID must be cleared
+        "LANGSMITH_AGENT_ENVIRONMENT": "local",
+    }
+    with patch.dict(os.environ, env, clear=True):
+        cfg = LangSmithConfig()
+        assert cfg.agent_id == ""
+        configure_langsmith(cfg)
+
+        assert os.environ["LANGSMITH_PROJECT"] == "mindweave-prod"
+        assert os.environ["LANGCHAIN_PROJECT"] == "mindweave-prod"
+        assert "LANGSMITH_AGENT_ID" not in os.environ
+        assert "LANGSMITH_AGENT_ENVIRONMENT" not in os.environ
+
+        project, address = resolve_destination()
+        assert project == "mindweave-prod"
+        assert address is None

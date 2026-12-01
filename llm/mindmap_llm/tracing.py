@@ -51,22 +51,51 @@ def configure_langsmith(cfg: LangSmithConfig) -> None:
         os.environ["LANGSMITH_TRACING"] = "true"
         os.environ["LANGSMITH_API_KEY"] = cfg.api_key
         os.environ["LANGSMITH_ENDPOINT"] = cfg.endpoint
-        os.environ["LANGSMITH_PROJECT"] = cfg.project
         os.environ["LANGCHAIN_TRACING_V2"] = "true"
         os.environ["LANGCHAIN_API_KEY"] = cfg.api_key
-        os.environ["LANGCHAIN_PROJECT"] = cfg.project
         os.environ["LANGCHAIN_ENDPOINT"] = cfg.endpoint
 
-        # Tag environment metadata
-        if cfg.environment:
-            os.environ["LANGSMITH_ENVIRONMENT"] = cfg.environment
+        # LangSmith forbids setting both project vars (LANGSMITH_PROJECT / LANGCHAIN_PROJECT)
+        # and agent address vars (LANGSMITH_AGENT_ID / LANGSMITH_AGENT_ENVIRONMENT) in os.environ
+        # simultaneously (raises EnvAddressError). Pick exactly one addressing mode.
+        agent_id = (getattr(cfg, "agent_id", "") or "").strip()
+        if agent_id:
+            agent_env = (os.environ.get("LANGSMITH_AGENT_ENVIRONMENT") or cfg.environment or "local").strip()
+            os.environ["LANGSMITH_AGENT_ID"] = agent_id
+            os.environ["LANGSMITH_AGENT_ENVIRONMENT"] = agent_env
+            os.environ.pop("LANGSMITH_PROJECT", None)
+            os.environ.pop("LANGCHAIN_PROJECT", None)
+            logger.info(
+                "LangSmith tracing configured (agent): agent_id=%s endpoint=%s environment=%s",
+                agent_id,
+                cfg.endpoint,
+                agent_env,
+            )
+        else:
+            os.environ.pop("LANGSMITH_AGENT_ID", None)
+            os.environ.pop("LANGSMITH_AGENT_ENVIRONMENT", None)
+            os.environ["LANGSMITH_PROJECT"] = cfg.project
+            os.environ["LANGCHAIN_PROJECT"] = cfg.project
+            if cfg.environment:
+                os.environ["LANGSMITH_ENVIRONMENT"] = cfg.environment
+            logger.info(
+                "LangSmith tracing configured (project): project=%s endpoint=%s environment=%s",
+                cfg.project,
+                cfg.endpoint,
+                cfg.environment,
+            )
 
-        logger.info(
-            "LangSmith tracing configured: project=%s endpoint=%s environment=%s",
-            cfg.project,
-            cfg.endpoint,
-            cfg.environment,
-        )
+        # langsmith caches env lookups with @functools.lru_cache; clear them after mutating os.environ
+        try:
+            from langsmith import utils as ls_utils
+
+            for fn_name in ("get_env_var", "get_tracer_project"):
+                cache_clear = getattr(getattr(ls_utils, fn_name, None), "cache_clear", None)
+                if callable(cache_clear):
+                    cache_clear()
+        except Exception:  # noqa: BLE001
+            pass
+
         _configured = True
     except Exception as exc:  # noqa: BLE001
         logger.warning("Failed to configure LangSmith tracing: %s", exc)
@@ -84,9 +113,11 @@ def trace_span(
 
     def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
         # Fast path: when tracing is disabled (default in dev & test), act as zero-overhead identity
-        tracing_enabled = os.environ.get("LANGSMITH_TRACING", "").lower() in ("true", "1") or os.environ.get(
-            "LANGCHAIN_TRACING_V2", ""
-        ).lower() in ("true", "1")
+        truthy = ("true", "1", "yes", "on")
+        tracing_enabled = (
+            os.environ.get("LANGSMITH_TRACING", "").strip().lower() in truthy
+            or os.environ.get("LANGCHAIN_TRACING_V2", "").strip().lower() in truthy
+        )
         if not tracing_enabled:
             return fn
 
