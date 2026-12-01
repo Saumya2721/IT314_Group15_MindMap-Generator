@@ -345,6 +345,9 @@ def test_create_and_list_snapshots(auth_client):
     snap_id = uuid4()
 
     mock_pool = MagicMock()
+    mock_conn = MagicMock()
+    mock_pool.acquire.return_value.__aenter__.return_value = mock_conn
+    mock_conn.transaction.return_value.__aenter__.return_value = mock_conn
 
     async def mock_fetchval(query, *args):
         if "INSERT INTO public.map_snapshots" in query:
@@ -352,6 +355,9 @@ def test_create_and_list_snapshots(auth_client):
         return True
 
     mock_pool.fetchval = AsyncMock(side_effect=mock_fetchval)
+    mock_conn.fetchval = AsyncMock(side_effect=mock_fetchval)
+    mock_conn.fetch = AsyncMock(return_value=[])
+    mock_conn.fetchrow = AsyncMock(return_value={"version": 1})
     now = datetime.now(UTC)
     mock_pool.fetch = AsyncMock(
         return_value=[
@@ -547,6 +553,7 @@ def test_node_regeneration_resolves_instruction_from_comment(auth_client):
     mock_conn.transaction.return_value.__aenter__.return_value = mock_conn
     mock_conn.fetchrow = AsyncMock(side_effect=mock_conn_fetchrow)
     mock_conn.fetchval = AsyncMock(return_value=uuid4())
+    mock_conn.fetch = AsyncMock(return_value=[])
     mock_conn.execute = AsyncMock()
 
     resp = client.post(

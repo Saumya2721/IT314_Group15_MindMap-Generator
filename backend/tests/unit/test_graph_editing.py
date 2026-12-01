@@ -359,6 +359,7 @@ def test_edge_crud_and_cycle_prevention(test_client_and_user):
 
     mock_conn = MagicMock()
     mock_conn.fetchrow = mock_pool.fetchrow
+    mock_conn.fetch = mock_pool.fetch
     mock_conn.fetchval = AsyncMock(return_value=3)
     mock_conn.execute = AsyncMock()
 
@@ -576,8 +577,24 @@ def test_node_delete_requires_cascade_when_children_exist(test_client_and_user):
 
     mock_pool = MagicMock()
     mock_pool.fetchval = AsyncMock(return_value=1)
-    mock_pool.fetchrow = AsyncMock(return_value={"id": parent_id, "map_id": map_id})
+    mock_pool.fetchrow = AsyncMock(return_value={"id": parent_id, "map_id": map_id, "version": 1})
     mock_pool.fetch = AsyncMock(return_value=[{"id": uuid4(), "source_node_id": parent_id, "target_node_id": child_id}])
+
+    mock_conn = MagicMock()
+    mock_conn.fetchrow = mock_pool.fetchrow
+    mock_conn.fetch = mock_pool.fetch
+    mock_conn.fetchval = AsyncMock(return_value=1)
+    mock_conn.execute = AsyncMock()
+
+    mock_tx = MagicMock()
+    mock_tx.__aenter__ = AsyncMock(return_value=mock_conn)
+    mock_tx.__aexit__ = AsyncMock(return_value=None)
+    mock_conn.transaction.return_value = mock_tx
+
+    mock_acquire = MagicMock()
+    mock_acquire.__aenter__ = AsyncMock(return_value=mock_conn)
+    mock_acquire.__aexit__ = AsyncMock(return_value=None)
+    mock_pool.acquire.return_value = mock_acquire
 
     app.state.pool = mock_pool
 
@@ -595,10 +612,12 @@ def test_node_delete_cascade_succeeds(test_client_and_user):
 
     mock_pool = MagicMock()
     mock_pool.fetchval = AsyncMock(return_value=1)
-    mock_pool.fetchrow = AsyncMock(return_value={"id": parent_id, "map_id": map_id})
+    mock_pool.fetchrow = AsyncMock(return_value={"id": parent_id, "map_id": map_id, "version": 4})
     mock_pool.fetch = AsyncMock(return_value=[{"id": uuid4(), "source_node_id": parent_id, "target_node_id": child_id}])
 
     mock_conn = MagicMock()
+    mock_conn.fetchrow = mock_pool.fetchrow
+    mock_conn.fetch = mock_pool.fetch
     mock_conn.execute = AsyncMock()
     mock_conn.fetchval = AsyncMock(return_value=5)
 
