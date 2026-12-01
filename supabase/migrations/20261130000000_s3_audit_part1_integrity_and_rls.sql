@@ -105,8 +105,8 @@ AS $fn$
            (ts_rank(m.map_vec, m.tsq) + CASE WHEN m.node_match THEN 0.1 ELSE 0 END)::real AS relevance
     FROM matches m
     WHERE (m.map_vec @@ m.tsq OR m.node_match OR
-           strpos(lower(m.title), lower(q.term)) > 0 OR
-           strpos(lower(coalesce(m.description, '')), lower(q.term)) > 0)
+           strpos(lower(m.title), lower(m.term)) > 0 OR
+           strpos(lower(coalesce(m.description, '')), lower(m.term)) > 0)
       AND auth.uid() = p_user_id
       AND NOT (SELECT private.is_admin())
       AND (SELECT private.is_active_account())
