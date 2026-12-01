@@ -270,15 +270,23 @@ class MindMapBackendService:
 
         thread_id: UUID
         async with transaction(self.pool) as conn:
+            expected_map_version = await lock_map_for_mutation(conn, map_id)
             thread_id = await get_or_create_chat_thread(conn, map_id, user_id)
             msg_id = await insert_chat_message(conn, thread_id, "user", summary_msg)
             if existing_job_id:
                 job_id = existing_job_id
                 await conn.execute(
-                    "UPDATE public.generation_jobs SET triggered_by_message_id = $2, callback_token_hash = $3 WHERE id = $1",
+                    """
+                    UPDATE public.generation_jobs
+                       SET triggered_by_message_id = $2,
+                           callback_token_hash = $3,
+                           base_map_version = $4
+                     WHERE id = $1
+                    """,
                     job_id,
                     msg_id,
                     token_hash,
+                    expected_map_version,
                 )
             else:
                 job = await create_generation_job(
@@ -290,6 +298,11 @@ class MindMapBackendService:
                     callback_token_hash=token_hash,
                 )
                 job_id = job.id
+                await conn.execute(
+                    "UPDATE public.generation_jobs SET base_map_version = $2 WHERE id = $1",
+                    job_id,
+                    expected_map_version,
+                )
 
             # U3/R8: Atomic pre-regeneration safety snapshot in the same transaction
             await create_map_snapshot(
@@ -305,7 +318,7 @@ class MindMapBackendService:
                 """
                 SELECT 1 FROM public.seed_assets a
                 JOIN public.generation_jobs j ON j.id = a.generation_job_id
-                WHERE j.map_id = $1 AND a.asset_type IN ('pdf', 'image')
+                WHERE j.map_id = $1 AND a.asset_type IN ('pdf', 'image', 'docx', 'pptx')
                 LIMIT 1
                 """,
                 map_id,

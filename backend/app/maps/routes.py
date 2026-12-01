@@ -16,6 +16,7 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID, uuid4
 
+from arq.jobs import Job
 from contracts.models import DEFAULT_PURPOSE, FileRef, GenerationRequest, JobType
 from core.config import settings
 from core.supabase import admin, current_user_id
@@ -46,6 +47,7 @@ from maps.schemas import (
     CommentUpdate,
     EdgeCreate,
     EdgeUpdate,
+    JobCancelRequest,
     NodeCreate,
     NodeRegenerateRequest,
     NodeUpdate,
@@ -153,18 +155,6 @@ class RegenerateRequest(BaseModel):
     detail_level: DetailLevel | None = None
 
 
-class QuickGenerateRequest(BaseModel):
-    seed_url: str | None = None
-    topic: str | None = None
-    ideas: str | None = None
-    detail_level: DetailLevel | None = DetailLevel.overview
-    purpose: str | None = Field(
-        default=DEFAULT_PURPOSE,
-        description="Map generation purpose: general, study, or research (S3-FE5)",
-    )
-    map_id: UUID | None = None
-
-
 def _parse_version_token(token: str | None) -> datetime | None:
     if not token:
         return None
@@ -257,13 +247,23 @@ async def list_maps(
         order_clause = sort_map.get(sort, "m.updated_at DESC")
         rows = await pool.fetch(
             f"""SELECT m.id, m.title, m.is_public, m.created_at, m.updated_at,
-                      (SELECT count(*)::int FROM public.nodes n WHERE n.map_id = m.id) AS node_count,
-                      (SELECT j.status FROM public.generation_jobs j WHERE j.map_id = m.id ORDER BY j.created_at DESC LIMIT 1) AS latest_job_status,
-                      (SELECT j.progress_percent::int FROM public.generation_jobs j WHERE j.map_id = m.id ORDER BY j.created_at DESC LIMIT 1) AS latest_job_progress,
-                      (SELECT j.id FROM public.generation_jobs j WHERE j.map_id = m.id ORDER BY j.created_at DESC LIMIT 1) AS latest_job_id
+                      COALESCE(nc.cnt, 0)::int AS node_count,
+                      j.status AS latest_job_status,
+                      j.progress_percent::int AS latest_job_progress,
+                      j.id AS latest_job_id
                FROM public.mind_maps m
+               LEFT JOIN LATERAL (
+                   SELECT count(*)::int AS cnt FROM public.nodes n WHERE n.map_id = m.id
+               ) nc ON true
+               LEFT JOIN LATERAL (
+                   SELECT id, status, progress_percent
+                   FROM public.generation_jobs
+                   WHERE map_id = m.id
+                   ORDER BY created_at DESC
+                   LIMIT 1
+               ) j ON true
                WHERE m.user_id = $1
-               ORDER BY {order_clause}
+               ORDER BY {order_clause}, m.id DESC
                LIMIT $2 OFFSET $3""",
             uid,
             limit,
@@ -279,7 +279,7 @@ async def get_map(map_id: UUID, request: Request, uid: UUID = Depends(current_us
     if not is_owner:
         raise HTTPException(404, "Map not found")
     row = await pool.fetchrow(
-        "SELECT id, title, is_public, created_at, updated_at, view_x, view_y, view_zoom FROM public.mind_maps WHERE id = $1",
+        "SELECT id, title, is_public, version, created_at, updated_at, view_x, view_y, view_zoom FROM public.mind_maps WHERE id = $1",
         map_id,
     )
     if not row:
@@ -431,141 +431,6 @@ async def export_map(
         media_type=media_type,
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
-
-
-# ------------------------------------------------------------------ Direct Quick Generate
-@router.post("/maps/quick-generate", status_code=200)
-async def quick_generate(
-    body: QuickGenerateRequest,
-    request: Request,
-    uid: UUID = Depends(current_user_id),
-):
-    """Synchronous generation endpoint routed through the canonical ARQ worker queue."""
-    pool = pool_of(request)
-    redis_pool = get_redis_pool(request)
-    if not redis_pool:
-        raise HTTPException(503, "Generation queue service is unavailable. Redis connection is required.")
-
-    seed_url = (body.seed_url or "").strip() or None
-    if seed_url:
-        valid_url, error = validate_seed_url(seed_url)
-        if not valid_url:
-            raise HTTPException(422, error)
-    if not ((body.topic or "").strip() or (body.ideas or "").strip() or seed_url):
-        raise HTTPException(422, "Provide a topic, some ideas, or a seed URL.")
-
-    p_ok, norm_purpose, p_err = validate_purpose(body.purpose)
-    if not p_ok:
-        raise HTTPException(422, p_err)
-
-    await limiter.check(uid, api="generation", redis=redis_pool)
-
-    map_id = body.map_id
-    if map_id:
-        is_owner = await assert_map_owner(pool, map_id, uid)
-        if not is_owner:
-            raise HTTPException(404, "Map not found")
-    else:
-        map_title = (body.topic or "Untitled Mind Map").strip()[:100]
-        row = await pool.fetchrow(
-            "INSERT INTO public.mind_maps (user_id, title) VALUES ($1, $2) RETURNING id",
-            uid,
-            map_title,
-        )
-        map_id = row["id"]
-
-    if await has_active_job(pool, map_id):
-        raise HTTPException(409, "Generation already in progress for this map.")
-
-    job_id = uuid4()
-    callback_token = secrets.token_urlsafe(32)
-    token_hash = hashlib.sha256(callback_token.encode("utf-8")).hexdigest()
-
-    summary_msg = (
-        f"Quick generate mind map for topic: '{body.topic or 'General'}' "
-        f"(Detail: {body.detail_level.value if body.detail_level else 'overview'}, "
-        f"Purpose: {norm_purpose})"
-    )
-    async with transaction(pool) as conn:
-        thread_id = await get_or_create_chat_thread(conn, map_id, uid)
-        msg_id = await insert_chat_message(conn, thread_id, "user", summary_msg)
-        await create_generation_job(
-            conn,
-            map_id=map_id,
-            job_type=JobType.GENERATE,
-            job_id=job_id,
-            triggered_by_message_id=msg_id,
-            callback_token_hash=token_hash,
-        )
-
-    gen_req = GenerationRequest(
-        job_id=job_id,
-        map_id=map_id,
-        job_type=JobType.GENERATE,
-        user_id=uid,
-        seed_url=seed_url,
-        topic=body.topic,
-        ideas=body.ideas,
-        files=[],
-        detail_level=body.detail_level.value if body.detail_level else "overview",
-        purpose=norm_purpose,
-        callback_base_url=settings.BACKEND_INTERNAL_URL,
-        callback_token=callback_token,
-    )
-    try:
-        enqueued_id = await enqueue_generation_job(redis_pool, gen_req.model_dump(mode="json"))
-        if not enqueued_id:
-            raise RuntimeError("Queue declined job dispatch")
-    except Exception as exc:
-        logger.exception("Failed to enqueue quick generation job %s for map %s: %s", job_id, map_id, exc)
-        try:
-            await pool.execute(
-                """
-                UPDATE public.generation_jobs
-                   SET status = 'rejected',
-                       completed_at = now(),
-                       progress_percent = 0,
-                       error_message = $2
-                 WHERE id = $1 AND started_at IS NULL
-                """,
-                job_id,
-                "Failed to queue generation job. Please try again.",
-            )
-        except Exception as db_exc:
-            logger.warning("Failed to mark job %s rejected during compensation: %s", job_id, db_exc)
-        raise HTTPException(503, "Failed to enqueue generation job.")
-
-    # Await worker execution up to 60s
-    poll_start = asyncio.get_event_loop().time()
-    while asyncio.get_event_loop().time() - poll_start < 60.0:
-        job_row = await pool.fetchrow(
-            "SELECT status, error_message FROM public.generation_jobs WHERE id = $1",
-            job_id,
-        )
-        if job_row and job_row["status"] == "completed":
-            map_row = await pool.fetchrow(
-                "SELECT id, title, is_public, created_at, updated_at FROM public.mind_maps WHERE id = $1",
-                map_id,
-            )
-            nodes = await pool.fetch("SELECT * FROM public.nodes WHERE map_id = $1 ORDER BY created_at ASC", map_id)
-            edges = await pool.fetch("SELECT * FROM public.edges WHERE map_id = $1", map_id)
-            return {
-                "map": dict(map_row),
-                "nodes": [dict(n) for n in nodes],
-                "edges": [dict(e) for e in edges],
-                "job_id": str(job_id),
-            }
-        if job_row and job_row["status"] in ("failed", "rejected"):
-            err = job_row["error_message"] or "Generation failed unexpectedly."
-            raise HTTPException(502, f"Generation failed: {err}")
-        await asyncio.sleep(0.3)
-
-    return {
-        "status": "accepted",
-        "map_id": map_id,
-        "job_id": job_id,
-        "poll": f"/api/maps/{map_id}/jobs/{job_id}",
-    }
 
 
 # ------------------------------------------------------------------ Submit Seed & Generate
@@ -1174,6 +1039,111 @@ async def get_job_by_id(job_id: UUID, request: Request, uid: UUID = Depends(curr
     return job_dict(row)
 
 
+@router.post("/maps/{map_id}/jobs/{job_id}/cancel", status_code=200)
+async def cancel_job(
+    map_id: UUID,
+    job_id: UUID,
+    request: Request,
+    body: JobCancelRequest | None = None,
+    uid: UUID = Depends(current_user_id),
+):
+    """Cancel an active generation or regeneration job on the server."""
+    pool = pool_of(request)
+    is_owner = await assert_map_owner(pool, map_id, uid)
+    if not is_owner:
+        raise HTTPException(404, "Map not found")
+
+    async with transaction(pool) as conn:
+        job_row = await conn.fetchrow(
+            f"SELECT {JOB_COLS} FROM public.generation_jobs WHERE id = $1 AND map_id = $2 FOR UPDATE",
+            job_id,
+            map_id,
+        )
+        if not job_row:
+            raise HTTPException(404, "Job not found")
+
+        current_status = str(job_row.get("status") or "")
+        job_type = str(job_row.get("job_type") or "")
+        if current_status in ("completed", "failed", "rejected"):
+            return {
+                "job_id": str(job_id),
+                "map_id": str(map_id),
+                "status": current_status,
+                "cancelled": False,
+                "already_terminal": True,
+                "deleted_draft": False,
+            }
+
+        cancel_reason = "Generation cancelled by user."
+        if job_row.get("started_at") is None:
+            new_status = "rejected"
+            await conn.execute(
+                """
+                UPDATE public.generation_jobs
+                   SET status = 'rejected',
+                       progress_percent = 0,
+                       completed_at = now(),
+                       error_message = $2
+                 WHERE id = $1 AND started_at IS NULL AND status IN ('pending', 'running')
+                """,
+                job_id,
+                cancel_reason,
+            )
+        else:
+            new_status = "failed"
+            await conn.execute(
+                """
+                UPDATE public.generation_jobs
+                   SET status = 'failed',
+                       progress_percent = LEAST(progress_percent, 99),
+                       completed_at = now(),
+                       error_message = $2
+                 WHERE id = $1 AND started_at IS NOT NULL AND status IN ('pending', 'running')
+                """,
+                job_id,
+                cancel_reason,
+            )
+
+    redis_pool = get_redis_pool(request)
+    if redis_pool is not None:
+        try:
+            await Job(str(job_id), redis=redis_pool).abort(timeout=0.05)
+        except Exception as exc:
+            logger.warning("Best-effort ARQ abort failed for job %s: %s", job_id, exc)
+
+    deleted_draft = False
+    if body and body.delete_empty_draft and job_type == "generate":
+        node_count = int(await pool.fetchval("SELECT count(*) FROM public.nodes WHERE map_id = $1", map_id) or 0)
+        if node_count == 0:
+            await delete_map_storage_files(user_id=uid, map_id=map_id, pool=pool)
+            async with transaction(pool) as conn:
+                await lock_map_for_mutation(conn, map_id)
+                count_in_tx = int(
+                    await conn.fetchval("SELECT count(*) FROM public.nodes WHERE map_id = $1", map_id) or 0
+                )
+                if count_in_tx == 0:
+                    await conn.execute(
+                        """
+                        INSERT INTO public.pending_vector_cleanups (map_id, user_id)
+                        VALUES ($1, $2)
+                        ON CONFLICT (map_id) DO NOTHING
+                        """,
+                        map_id,
+                        uid,
+                    )
+                    await conn.execute("DELETE FROM public.mind_maps WHERE id = $1", map_id)
+                    deleted_draft = True
+
+    return {
+        "job_id": str(job_id),
+        "map_id": str(map_id),
+        "status": new_status,
+        "cancelled": True,
+        "already_terminal": False,
+        "deleted_draft": deleted_draft,
+    }
+
+
 @router.get("/maps/{map_id}/chat")
 async def get_chat(map_id: UUID, request: Request, uid: UUID = Depends(current_user_id)):
     pool = pool_of(request)
@@ -1185,7 +1155,6 @@ async def get_chat(map_id: UUID, request: Request, uid: UUID = Depends(current_u
 
 # ------------------------------------------------------------------ Node CRUD
 @router.post("/maps/{map_id}/nodes", status_code=201)
-@router.post("/api/maps/{map_id}/nodes", status_code=201, include_in_schema=False)
 async def create_node_route(
     map_id: UUID,
     body: NodeCreate,
@@ -1334,26 +1303,30 @@ async def delete_node_route(
     if not is_owner:
         raise HTTPException(404, "Map not found")
 
-    existing = await get_node_by_id(pool, map_id, node_id)
-    if not existing:
-        raise HTTPException(404, "Node not found on this map")
-
-    edges = await list_map_edges(pool, map_id)
-    child_edges = [e for e in edges if e["source_node_id"] == node_id]
-
-    if child_edges and not cascade:
-        raise HTTPException(
-            status_code=400,
-            detail="Node has children. Set cascade=true to delete the node and its subtree.",
-        )
-
-    targets_to_delete: set[UUID] = {node_id}
-    if cascade:
-        descendants = get_node_descendant_ids(edges, node_id)
-        targets_to_delete.update(descendants)
+    from maps.graph_validator import get_removable_subtree_ids
 
     async with transaction(pool) as conn:
         await lock_map_for_mutation(conn, map_id)
+        existing = await get_node_by_id(conn, map_id, node_id)
+        if not existing:
+            raise HTTPException(404, "Node not found on this map")
+        if existing.get("node_type") == "root":
+            raise HTTPException(400, "Cannot delete the central root node of the mind map.")
+
+        edges = await list_map_edges(conn, map_id)
+        child_edges = [e for e in edges if e["source_node_id"] == node_id]
+
+        if child_edges and not cascade:
+            raise HTTPException(
+                status_code=400,
+                detail="Node has children. Set cascade=true to delete the node and its subtree.",
+            )
+
+        if cascade:
+            targets_to_delete, _ = get_removable_subtree_ids(edges, node_id, include_target=True)
+        else:
+            targets_to_delete = {node_id}
+
         deleted = await delete_map_node(conn, map_id, node_id, targets_to_delete)
         if not deleted:
             raise HTTPException(404, "Node not found on this map")
@@ -1383,33 +1356,34 @@ async def create_edge_route(
     if body.source_node_id == body.target_node_id:
         raise HTTPException(422, "Self-loops are not allowed. An edge cannot connect a node to itself.")
 
-    src_node = await get_node_by_id(pool, map_id, body.source_node_id)
-    if not src_node:
-        raise HTTPException(404, "Source node does not belong to this map")
-
-    tgt_node = await get_node_by_id(pool, map_id, body.target_node_id)
-    if not tgt_node:
-        raise HTTPException(404, "Target node does not belong to this map")
-
-    existing_edges = await list_map_edges(pool, map_id)
-
-    for e in existing_edges:
-        if (
-            e["source_node_id"] == body.source_node_id
-            and e["target_node_id"] == body.target_node_id
-            and (e["label"] or None) == (body.label or None)
-        ):
-            raise HTTPException(409, "Edge with identical endpoints and label already exists.")
-
-    if check_edge_creates_cycle(existing_edges, body.source_node_id, body.target_node_id):
-        raise HTTPException(
-            status_code=422,
-            detail="Adding this edge would create a cycle. Mind maps must remain strictly acyclic hierarchies.",
-        )
-
     edge_id = uuid4()
     async with transaction(pool) as conn:
         await lock_map_for_mutation(conn, map_id)
+
+        src_node = await get_node_by_id(conn, map_id, body.source_node_id)
+        if not src_node:
+            raise HTTPException(404, "Source node does not belong to this map")
+
+        tgt_node = await get_node_by_id(conn, map_id, body.target_node_id)
+        if not tgt_node:
+            raise HTTPException(404, "Target node does not belong to this map")
+
+        existing_edges = await list_map_edges(conn, map_id)
+
+        for e in existing_edges:
+            if (
+                e["source_node_id"] == body.source_node_id
+                and e["target_node_id"] == body.target_node_id
+                and (e["label"] or None) == (body.label or None)
+            ):
+                raise HTTPException(409, "Edge with identical endpoints and label already exists.")
+
+        if check_edge_creates_cycle(existing_edges, body.source_node_id, body.target_node_id):
+            raise HTTPException(
+                status_code=422,
+                detail="Adding this edge would create a cycle. Mind maps must remain strictly acyclic hierarchies.",
+            )
+
         created_edge = await create_map_edge(
             conn,
             edge_id=edge_id,
@@ -1470,49 +1444,52 @@ async def update_edge_route(
     if not is_owner:
         raise HTTPException(404, "Map not found")
 
-    existing = await get_edge_by_id(pool, map_id, edge_id)
-    if not existing:
-        raise HTTPException(404, "Edge not found on this map")
-
     updates = body.model_dump(exclude_unset=True)
     if not updates:
+        existing = await get_edge_by_id(pool, map_id, edge_id)
+        if not existing:
+            raise HTTPException(404, "Edge not found on this map")
         return dict(existing)
 
     is_endpoint_update = ("source_node_id" in updates and updates["source_node_id"] is not None) or (
         "target_node_id" in updates and updates["target_node_id"] is not None
     )
 
-    if is_endpoint_update:
-        new_src = (
-            UUID(str(updates["source_node_id"]))
-            if "source_node_id" in updates and updates["source_node_id"] is not None
-            else UUID(str(existing.get("source_node_id")))
-        )
-        new_tgt = (
-            UUID(str(updates["target_node_id"]))
-            if "target_node_id" in updates and updates["target_node_id"] is not None
-            else UUID(str(existing.get("target_node_id")))
-        )
-
-        if new_src == new_tgt:
-            raise HTTPException(400, "Self-loops are not allowed (source and target nodes must differ)")
-
-        if "source_node_id" in updates and updates["source_node_id"] is not None:
-            src = await get_node_by_id(pool, map_id, new_src)
-            if not src:
-                raise HTTPException(422, "Source node does not belong to this map")
-        if "target_node_id" in updates and updates["target_node_id"] is not None:
-            tgt = await get_node_by_id(pool, map_id, new_tgt)
-            if not tgt:
-                raise HTTPException(422, "Target node does not belong to this map")
-
-        all_edges_rows = await list_map_edges(pool, map_id)
-        other_edges = [dict(e) for e in all_edges_rows if str(e["id"]) != str(edge_id)]
-        if check_edge_creates_cycle(other_edges, new_src, new_tgt):
-            raise HTTPException(400, "Updating this edge would create a cycle in the mind map hierarchy")
-
     async with transaction(pool) as conn:
         await lock_map_for_mutation(conn, map_id)
+        existing = await get_edge_by_id(conn, map_id, edge_id)
+        if not existing:
+            raise HTTPException(404, "Edge not found on this map")
+
+        if is_endpoint_update:
+            new_src = (
+                UUID(str(updates["source_node_id"]))
+                if "source_node_id" in updates and updates["source_node_id"] is not None
+                else UUID(str(existing.get("source_node_id")))
+            )
+            new_tgt = (
+                UUID(str(updates["target_node_id"]))
+                if "target_node_id" in updates and updates["target_node_id"] is not None
+                else UUID(str(existing.get("target_node_id")))
+            )
+
+            if new_src == new_tgt:
+                raise HTTPException(400, "Self-loops are not allowed (source and target nodes must differ)")
+
+            if "source_node_id" in updates and updates["source_node_id"] is not None:
+                src = await get_node_by_id(conn, map_id, new_src)
+                if not src:
+                    raise HTTPException(422, "Source node does not belong to this map")
+            if "target_node_id" in updates and updates["target_node_id"] is not None:
+                tgt = await get_node_by_id(conn, map_id, new_tgt)
+                if not tgt:
+                    raise HTTPException(422, "Target node does not belong to this map")
+
+            all_edges_rows = await list_map_edges(conn, map_id)
+            other_edges = [dict(e) for e in all_edges_rows if str(e["id"]) != str(edge_id)]
+            if check_edge_creates_cycle(other_edges, new_src, new_tgt):
+                raise HTTPException(400, "Updating this edge would create a cycle in the mind map hierarchy")
+
         updated = await update_map_edge(conn, map_id, edge_id, updates)
         if not updated:
             raise HTTPException(404, "Edge not found on this map")
@@ -1847,9 +1824,10 @@ async def get_graph(map_id: UUID, request: Request, uid: UUID = Depends(current_
     is_owner = await assert_map_owner(pool, map_id, uid)
     if not is_owner:
         raise HTTPException(404, "Map not found")
-    version = await get_map_version(pool, map_id)
-    nodes = await list_map_nodes(pool, map_id)
-    edges = await list_map_edges(pool, map_id)
+    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+        version = await get_map_version(conn, map_id)
+        nodes = await list_map_nodes(conn, map_id)
+        edges = await list_map_edges(conn, map_id)
     return {
         "map_id": map_id,
         "version": version,
@@ -2051,11 +2029,6 @@ async def get_node_branch_endpoint(
     "/maps/{map_id}/snapshots",
     status_code=201,
 )
-@router.post(
-    "/api/maps/{map_id}/snapshots",
-    status_code=201,
-    include_in_schema=False,
-)
 async def create_snapshot_endpoint(
     map_id: UUID,
     request: Request,
@@ -2069,18 +2042,15 @@ async def create_snapshot_endpoint(
         raise HTTPException(404, "Map not found")
 
     reason = body.reason if body else "Manual snapshot"
-    snapshot_id = await create_map_snapshot(pool, map_id=map_id, reason=reason)
+    async with transaction(pool) as conn:
+        await lock_map_for_mutation(conn, map_id)
+        snapshot_id = await create_map_snapshot(conn, map_id=map_id, reason=reason)
     return {"id": snapshot_id, "message": "Snapshot created successfully"}
 
 
 @router.get(
     "/maps/{map_id}/snapshots",
     response_model=list[SnapshotResponse],
-)
-@router.get(
-    "/api/maps/{map_id}/snapshots",
-    response_model=list[SnapshotResponse],
-    include_in_schema=False,
 )
 async def list_snapshots_endpoint(
     map_id: UUID,
@@ -2138,11 +2108,6 @@ async def list_snapshots_endpoint(
 @router.get(
     "/maps/{map_id}/snapshots/{snapshot_id}",
     response_model=SnapshotDetailResponse,
-)
-@router.get(
-    "/api/maps/{map_id}/snapshots/{snapshot_id}",
-    response_model=SnapshotDetailResponse,
-    include_in_schema=False,
 )
 async def get_snapshot_endpoint(
     map_id: UUID,
@@ -2205,11 +2170,6 @@ async def get_snapshot_endpoint(
     "/snapshots/{snapshot_id}/restore",
     status_code=200,
 )
-@router.post(
-    "/api/snapshots/{snapshot_id}/restore",
-    status_code=200,
-    include_in_schema=False,
-)
 async def restore_snapshot_direct(
     snapshot_id: UUID,
     request: Request,
@@ -2238,11 +2198,6 @@ async def restore_snapshot_direct(
     "/maps/{map_id}/snapshots/{snapshot_id}",
     status_code=200,
 )
-@router.delete(
-    "/api/maps/{map_id}/snapshots/{snapshot_id}",
-    status_code=200,
-    include_in_schema=False,
-)
 async def delete_snapshot_endpoint(
     map_id: UUID,
     snapshot_id: UUID,
@@ -2270,7 +2225,32 @@ async def delete_map(map_id: UUID, request: Request, uid: UUID = Depends(current
         raise HTTPException(404, "Map not found")
 
     # Clean up associated files in Supabase Storage before removing database record
-    await delete_map_storage_files(user_id=uid, map_id=map_id, pool=pool)
+    try:
+        await delete_map_storage_files(user_id=uid, map_id=map_id, pool=pool)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to clean up map storage files: {exc}") from exc
 
-    await pool.execute("DELETE FROM public.mind_maps WHERE id = $1", map_id)
+    async with transaction(pool) as conn:
+        await conn.execute(
+            """
+            INSERT INTO public.pending_vector_cleanups (map_id, user_id)
+            VALUES ($1, $2)
+            ON CONFLICT (map_id) DO NOTHING
+            """,
+            map_id,
+            uid,
+        )
+        await conn.execute("DELETE FROM public.mind_maps WHERE id = $1", map_id)
+
+    redis_pool = get_redis_pool(request)
+    if redis_pool is not None:
+        try:
+            await redis_pool.enqueue_job(
+                "delete_account_map_vectors",
+                [str(map_id)],
+                _job_id=f"map-vectors:{map_id}",
+            )
+        except Exception as exc:
+            logger.warning("Failed to enqueue Pinecone cleanup for deleted map %s: %s", map_id, exc)
+
     return {"message": "Map deleted successfully"}

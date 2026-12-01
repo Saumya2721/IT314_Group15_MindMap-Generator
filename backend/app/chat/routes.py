@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -16,7 +17,6 @@ from chat.schemas import (
     MessageResponse,
 )
 from chat.service import (
-    confirm_proposed_action,
     get_paginated_history,
     save_message,
 )
@@ -131,17 +131,20 @@ async def send_message(
         )
 
     target_nid = UUID(message.target_node_id) if message.target_node_id else None
+    preloaded_nodes: list[Any] | None = None
+    selected_node_dict = None
     if target_nid:
-        node_exists = await pool.fetchval(
-            "SELECT 1 FROM public.nodes WHERE id = $1 AND map_id = $2",
-            target_nid,
-            map_id,
-        )
-        if not node_exists:
+        preloaded_nodes = await list_map_nodes(pool, map_id)
+        for n in preloaded_nodes:
+            if str(n["id"]) == str(target_nid):
+                selected_node_dict = dict(n)
+                break
+        if selected_node_dict is None:
             raise HTTPException(status_code=404, detail="Target node not found on this map")
 
-    # 1. Persist the chat turn in DB
-    user_turn = save_message(
+    # 1. Persist the chat turn in DB (offloaded to thread to avoid blocking asyncio loop)
+    user_turn = await asyncio.to_thread(
+        save_message,
         user_id=str(user_id),
         message=message,
         role="user",
@@ -166,8 +169,8 @@ async def send_message(
                 callback_token_hash=token_hash,
             )
 
-            # Assemble current map graph snapshot and thread context
-            nodes_rows = await list_map_nodes(conn, map_id)
+            # Assemble current map graph snapshot and thread context (reuse node list if already fetched)
+            nodes_rows = preloaded_nodes if preloaded_nodes is not None else await list_map_nodes(conn, map_id)
             edges_rows = await list_map_edges(conn, map_id)
             map_snapshot = {
                 "map_id": str(map_id),
@@ -224,14 +227,6 @@ async def send_message(
             "summary": thread_summary,
             "summary_through_message_id": str(summary_cursor) if summary_cursor else None,
         }
-
-        # Resolve selected node dictionary from map nodes if target_node_id provided
-        selected_node_dict = None
-        if target_nid:
-            for n in nodes_rows:
-                if str(n["id"]) == str(target_nid):
-                    selected_node_dict = dict(n)
-                    break
 
         chat_req = ChatTurnRequest(
             job_id=job_id,
@@ -303,7 +298,7 @@ async def get_history(
     is_owner = await assert_map_owner(pool, UUID(str(map_id)), user_uuid)
     if not is_owner:
         raise HTTPException(status_code=404, detail="Map not found")
-    history = get_paginated_history(map_id=map_id, user_id=user_id, limit=limit, offset=offset)
+    history = await asyncio.to_thread(get_paginated_history, map_id=map_id, user_id=user_id, limit=limit, offset=offset)
     return history
 
 
@@ -342,32 +337,36 @@ async def confirm_action(
 
     # 1. Action dismissal branch
     if not confirmation.is_confirmed:
-        if current_status == "executing":
-            raise HTTPException(
-                status_code=409,
-                detail="Cannot dismiss action confirmation while execution is currently in progress.",
-            )
-        if msg_record["is_confirmed"] and current_status in ("applied", "accepted"):
-            raise HTTPException(
-                status_code=409,
-                detail="Cannot dismiss action that has already been confirmed and applied.",
-            )
-
         meta["execution_status"] = "dismissed"
-        await pool.execute(
+        cas_dismissed = await pool.fetchval(
             """
             UPDATE public.chat_messages
                SET is_confirmed = false,
                    metadata = $2::jsonb
              WHERE id = $1
+               AND COALESCE(metadata->>'execution_status', 'pending') NOT IN ('executing', 'applied', 'accepted')
+               AND NOT (is_confirmed IS TRUE AND NULLIF(metadata->>'execution_status', '') IS NULL)
+            RETURNING id
             """,
             UUID(message_id),
             json.dumps(meta),
         )
-        try:
-            confirm_proposed_action(message_id, user_id, confirmation)
-        except Exception as e:
-            logger.warning("confirm_proposed_action sync update failed for %s: %s", message_id, e)
+        if not cas_dismissed:
+            latest = await pool.fetchrow(
+                "SELECT is_confirmed, metadata FROM public.chat_messages WHERE id = $1",
+                UUID(message_id),
+            )
+            latest_meta = _safe_parse_json_dict(latest.get("metadata")) if latest else {}
+            latest_status = latest_meta.get("execution_status")
+            if latest_status == "executing":
+                raise HTTPException(
+                    status_code=409,
+                    detail="Cannot dismiss action confirmation while execution is currently in progress.",
+                )
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot dismiss action that has already been confirmed and applied.",
+            )
 
         updated_dict = _format_msg_dict(msg_record, map_id)
         updated_dict["is_confirmed"] = False
@@ -381,7 +380,14 @@ async def confirm_action(
             updated_message=MessageResponse(**updated_dict),
         )
 
-    # 2. Idempotent guard for already processed / in-flight confirmations
+    # 2. Reject confirming plain messages without an actionable proposal before mutating DB state
+    if not action_data:
+        raise HTTPException(
+            status_code=400,
+            detail="This message does not contain an executable action proposal.",
+        )
+
+    # 3. Idempotent guard for already processed / in-flight confirmations
     if msg_record["is_confirmed"]:
         msg_resp = _format_msg_dict(msg_record, map_id)
         if current_status == "executing":
@@ -608,11 +614,6 @@ async def confirm_action(
             )
         except Exception as meta_exc:
             logger.warning("Failed to persist execution metadata for message %s: %s", message_id, meta_exc)
-
-    try:
-        confirm_proposed_action(message_id, user_id, confirmation)
-    except Exception as e:
-        logger.warning("confirm_proposed_action sync update failed for %s: %s", message_id, e)
 
     updated_dict = _format_msg_dict(msg_record, map_id)
     updated_dict["is_confirmed"] = True

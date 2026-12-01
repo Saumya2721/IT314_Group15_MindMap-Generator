@@ -126,28 +126,48 @@ async def search_maps(
 
     if offset > 0:
         query_sql = f"""SELECT m.id, m.title, m.description, m.is_public, m.created_at, m.updated_at,
-                  (SELECT count(*)::int FROM public.nodes n WHERE n.map_id = m.id) AS node_count,
-                  (SELECT j.status FROM public.generation_jobs j WHERE j.map_id = m.id ORDER BY j.created_at DESC LIMIT 1) AS latest_job_status,
-                  (SELECT j.progress_percent::int FROM public.generation_jobs j WHERE j.map_id = m.id ORDER BY j.created_at DESC LIMIT 1) AS latest_job_progress,
-                  (SELECT j.id FROM public.generation_jobs j WHERE j.map_id = m.id ORDER BY j.created_at DESC LIMIT 1) AS latest_job_id,
-                  (SELECT j.job_type FROM public.generation_jobs j WHERE j.map_id = m.id ORDER BY j.created_at DESC LIMIT 1) AS latest_job_type
+                  COALESCE(nc.cnt, 0)::int AS node_count,
+                  j.status AS latest_job_status,
+                  j.progress_percent::int AS latest_job_progress,
+                  j.id AS latest_job_id,
+                  j.job_type AS latest_job_type
            FROM public.mind_maps m
+           LEFT JOIN LATERAL (
+               SELECT count(*)::int AS cnt FROM public.nodes n WHERE n.map_id = m.id
+           ) nc ON true
+           LEFT JOIN LATERAL (
+               SELECT id, status, progress_percent, job_type
+               FROM public.generation_jobs
+               WHERE map_id = m.id
+               ORDER BY created_at DESC
+               LIMIT 1
+           ) j ON true
            WHERE m.user_id = $1
              AND (m.title ILIKE $2 OR COALESCE(m.description, '') ILIKE $2 OR EXISTS (SELECT 1 FROM public.nodes n WHERE n.map_id = m.id AND n.label ILIKE $2))
-           ORDER BY (m.title ILIKE $2) DESC, {order_clause}
+           ORDER BY (m.title ILIKE $2) DESC, {order_clause}, m.id DESC
            LIMIT $3 OFFSET $4"""
         rows = await conn.fetch(query_sql, user_id, pattern, limit, offset)
     else:
         query_sql = f"""SELECT m.id, m.title, m.description, m.is_public, m.created_at, m.updated_at,
-                  (SELECT count(*)::int FROM public.nodes n WHERE n.map_id = m.id) AS node_count,
-                  (SELECT j.status FROM public.generation_jobs j WHERE j.map_id = m.id ORDER BY j.created_at DESC LIMIT 1) AS latest_job_status,
-                  (SELECT j.progress_percent::int FROM public.generation_jobs j WHERE j.map_id = m.id ORDER BY j.created_at DESC LIMIT 1) AS latest_job_progress,
-                  (SELECT j.id FROM public.generation_jobs j WHERE j.map_id = m.id ORDER BY j.created_at DESC LIMIT 1) AS latest_job_id,
-                  (SELECT j.job_type FROM public.generation_jobs j WHERE j.map_id = m.id ORDER BY j.created_at DESC LIMIT 1) AS latest_job_type
+                  COALESCE(nc.cnt, 0)::int AS node_count,
+                  j.status AS latest_job_status,
+                  j.progress_percent::int AS latest_job_progress,
+                  j.id AS latest_job_id,
+                  j.job_type AS latest_job_type
            FROM public.mind_maps m
+           LEFT JOIN LATERAL (
+               SELECT count(*)::int AS cnt FROM public.nodes n WHERE n.map_id = m.id
+           ) nc ON true
+           LEFT JOIN LATERAL (
+               SELECT id, status, progress_percent, job_type
+               FROM public.generation_jobs
+               WHERE map_id = m.id
+               ORDER BY created_at DESC
+               LIMIT 1
+           ) j ON true
            WHERE m.user_id = $1
              AND (m.title ILIKE $2 OR COALESCE(m.description, '') ILIKE $2 OR EXISTS (SELECT 1 FROM public.nodes n WHERE n.map_id = m.id AND n.label ILIKE $2))
-           ORDER BY (m.title ILIKE $2) DESC, {order_clause}
+           ORDER BY (m.title ILIKE $2) DESC, {order_clause}, m.id DESC
            LIMIT $3"""
         rows = await conn.fetch(query_sql, user_id, pattern, limit)
     return [dict(r) for r in rows]
@@ -1309,37 +1329,29 @@ async def create_map_snapshot(
     reason: str = "pre_regeneration",
 ) -> UUID:
     """Save an immutable snapshot of nodes and edges before partial/full regeneration."""
-    try:
-        nodes = await list_map_nodes(conn, map_id)
-    except (TypeError, AttributeError):
-        nodes = []
-    try:
-        edges = await list_map_edges(conn, map_id)
-    except (TypeError, AttributeError):
-        edges = []
+    nodes = await list_map_nodes(conn, map_id)
+    edges = await list_map_edges(conn, map_id)
 
     clean_nodes = [{k: str(v) if isinstance(v, (UUID, datetime)) else v for k, v in n.items()} for n in nodes]
     clean_edges = [{k: str(v) if isinstance(v, (UUID, datetime)) else v for k, v in e.items()} for e in edges]
 
-    try:
-        snapshot_id = await conn.fetchval(
-            """
-            INSERT INTO public.map_snapshots
-                (map_id, trigger_job_id, target_node_id, reason, nodes_snapshot, edges_snapshot, graph)
-            VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, jsonb_build_object('nodes', $5::jsonb, 'edges', $6::jsonb))
-            RETURNING id
-            """,
-            map_id,
-            trigger_job_id,
-            target_node_id,
-            reason,
-            json.dumps(clean_nodes),
-            json.dumps(clean_edges),
-        )
-    except (TypeError, AttributeError, Exception) as exc:
-        logger.warning("Failed to insert map_snapshot in repository: %s", exc)
-        snapshot_id = uuid4()
-    return snapshot_id or uuid4()
+    snapshot_id = await conn.fetchval(
+        """
+        INSERT INTO public.map_snapshots
+            (map_id, trigger_job_id, target_node_id, reason, nodes_snapshot, edges_snapshot, graph)
+        VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, jsonb_build_object('nodes', $5::jsonb, 'edges', $6::jsonb))
+        RETURNING id
+        """,
+        map_id,
+        trigger_job_id,
+        target_node_id,
+        reason,
+        json.dumps(clean_nodes),
+        json.dumps(clean_edges),
+    )
+    if not snapshot_id:
+        raise RuntimeError(f"Failed to persist map_snapshot for map {map_id}: INSERT returned no ID")
+    return snapshot_id
 
 
 async def list_map_snapshots(conn: asyncpg.Connection, map_id: UUID) -> list[dict]:
@@ -1573,21 +1585,13 @@ async def replace_node_branch(
         )
 
     edges = await list_map_edges(conn, map_id)
-    from maps.graph_validator import get_node_descendant_ids
+    from maps.graph_validator import get_removable_subtree_ids
 
-    descendant_ids = get_node_descendant_ids(edges, target_node_id)
-    subtree_node_ids = {target_node_id} | set(descendant_ids)
-
-    # Identify any descendants that have incoming parents from outside the regenerated subtree (DAG safety)
-    nodes_with_external_parents = set()
-    for e in edges:
-        tgt = e.get("target_node_id") or e.get("target")
-        src = e.get("source_node_id") or e.get("source")
-        if tgt in descendant_ids and src not in subtree_node_ids:
-            nodes_with_external_parents.add(tgt)
-
-    # Pure descendants that belong exclusively to this branch can be deleted
-    safe_to_delete_descendants = set(descendant_ids) - nodes_with_external_parents
+    safe_to_delete_descendants, preserved_descendants = get_removable_subtree_ids(
+        edges,
+        target_node_id,
+        include_target=False,
+    )
 
     if safe_to_delete_descendants:
         # Safely cancel active jobs targeting removed descendants to prevent FK cascade deadlocks
@@ -1612,8 +1616,9 @@ async def replace_node_branch(
             list(safe_to_delete_descendants),
         )
 
-    # Delete any outgoing edges that originated from target_node_id, or internal edges into preserved external nodes
-    if nodes_with_external_parents:
+    # Delete outgoing edges from target_node_id and internal cross-edges from removed nodes into preserved nodes,
+    # leaving external branch edges and preserved-to-preserved subtree edges (S -> T) untouched.
+    if preserved_descendants and safe_to_delete_descendants:
         await conn.execute(
             """
             DELETE FROM public.edges
@@ -1623,8 +1628,8 @@ async def replace_node_branch(
             """,
             map_id,
             target_node_id,
-            list(subtree_node_ids),
-            list(nodes_with_external_parents),
+            list(safe_to_delete_descendants),
+            list(preserved_descendants),
         )
     else:
         await conn.execute(

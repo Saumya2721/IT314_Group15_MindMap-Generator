@@ -63,8 +63,16 @@ class EdgeCreate(BaseModel):
 class EdgeUpdate(BaseModel):
     """Payload to patch an existing relationship."""
 
+    source_node_id: UUID | None = None
+    target_node_id: UUID | None = None
     label: str | None = Field(None, max_length=100)
     edge_data: dict[str, Any] | None = None
+
+
+class JobCancelRequest(BaseModel):
+    """Optional payload when cancelling an active generation/regeneration job."""
+
+    delete_empty_draft: bool = False
 
 
 # ------------------------------------------------------------------ Batch update schemas

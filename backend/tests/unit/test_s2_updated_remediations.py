@@ -549,22 +549,10 @@ def test_chat_confirm_action_intent_dispatch_and_execution(auth_client):
             "proposed_action": {"action_type": "regen_whole", "instruction": "Redo whole map"},
         }
     )
-    with patch(
-        "chat.routes.confirm_proposed_action",
-        return_value={
-            "id": str(msg_id),
-            "is_confirmed": True,
-            "map_id": str(map_id),
-            "user_id": str(uid),
-            "role": "assistant",
-            "content": "Confirmed",
-            "created_at": datetime.now(UTC),
-        },
-    ):
-        resp = client.post(f"/api/chat/actions/{msg_id}/confirm", json={"is_confirmed": True})
-        assert resp.status_code == 200
-        assert resp.json()["is_confirmed"] is True
-        assert mock_service.regenerate_full.called
+    resp = client.post(f"/api/chat/actions/{msg_id}/confirm", json={"is_confirmed": True})
+    assert resp.status_code == 200
+    assert resp.json()["is_confirmed"] is True
+    assert mock_service.regenerate_full.called
 
     # 2. regen_node intent
     mock_pool.fetchrow = AsyncMock(
@@ -583,21 +571,9 @@ def test_chat_confirm_action_intent_dispatch_and_execution(auth_client):
             },
         }
     )
-    with patch(
-        "chat.routes.confirm_proposed_action",
-        return_value={
-            "id": str(msg_id),
-            "is_confirmed": True,
-            "map_id": str(map_id),
-            "user_id": str(uid),
-            "role": "assistant",
-            "content": "Confirmed",
-            "created_at": datetime.now(UTC),
-        },
-    ):
-        resp = client.post(f"/api/chat/actions/{msg_id}/confirm", json={"is_confirmed": True})
-        assert resp.status_code == 200
-        assert mock_service.regenerate_node.called
+    resp = client.post(f"/api/chat/actions/{msg_id}/confirm", json={"is_confirmed": True})
+    assert resp.status_code == 200
+    assert mock_service.regenerate_node.called
 
     # 3. edit_proposal intent
     mock_pool.fetchrow = AsyncMock(
@@ -615,21 +591,9 @@ def test_chat_confirm_action_intent_dispatch_and_execution(auth_client):
             },
         }
     )
-    with patch(
-        "chat.routes.confirm_proposed_action",
-        return_value={
-            "id": str(msg_id),
-            "is_confirmed": True,
-            "map_id": str(map_id),
-            "user_id": str(uid),
-            "role": "assistant",
-            "content": "Confirmed",
-            "created_at": datetime.now(UTC),
-        },
-    ):
-        resp = client.post(f"/api/chat/actions/{msg_id}/confirm", json={"is_confirmed": True})
-        assert resp.status_code == 200
-        assert mock_service.batch_update_graph.called
+    resp = client.post(f"/api/chat/actions/{msg_id}/confirm", json={"is_confirmed": True})
+    assert resp.status_code == 200
+    assert mock_service.batch_update_graph.called
 
     # 4. Failed execution does NOT confirm action and reverts is_confirmed
     mock_service.regenerate_full.side_effect = RuntimeError("Worker failure")
@@ -1029,21 +993,7 @@ def test_n1_edit_proposal_converts_to_deltas_and_prevents_branch_wiping(auth_cli
         }
     )
 
-    with (
-        patch(
-            "chat.routes.confirm_proposed_action",
-            return_value={
-                "id": str(msg_id),
-                "is_confirmed": True,
-                "map_id": str(map_id),
-                "user_id": str(uid),
-                "role": "assistant",
-                "content": "Confirmed",
-                "created_at": datetime.now(UTC),
-            },
-        ),
-        patch("snapshots.service.create_map_snapshot", AsyncMock(return_value=uuid.uuid4())) as mock_snapshot,
-    ):
+    with patch("snapshots.service.create_map_snapshot", AsyncMock(return_value=uuid.uuid4())) as mock_snapshot:
         resp = client.post(f"/api/chat/actions/{msg_id}/confirm", json={"is_confirmed": True})
         assert resp.status_code == 200
         # Pre-edit safety snapshot was taken
@@ -1529,37 +1479,36 @@ def test_chat_confirm_and_dismiss_with_string_user_id(auth_client):
             }
         )
 
-        with patch("chat.routes.confirm_proposed_action", return_value={"id": str(msg_id), "is_confirmed": True}):
-            # 1. Test confirmation
-            resp = client.post(f"/api/chat/actions/{msg_id}/confirm", json={"is_confirmed": True})
-            assert resp.status_code == 200
-            data = resp.json()
-            assert data["is_confirmed"] is True
-            assert data["status"] == "accepted"
+        # 1. Test confirmation
+        resp = client.post(f"/api/chat/actions/{msg_id}/confirm", json={"is_confirmed": True})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["is_confirmed"] is True
+        assert data["status"] == "accepted"
 
-            # 2. Test dismissal
-            mock_pool.fetchrow = AsyncMock(
-                return_value={
-                    "id": msg_id,
-                    "role": "assistant",
-                    "content": "Proposal",
-                    "user_id": uid,
-                    "map_id": map_id,
-                    "is_confirmed": None,
-                    "metadata": "{}",
-                    "created_at": datetime.now(UTC),
-                    "proposed_action": {
-                        "action_type": "regen_node",
-                        "target_node_ids": [str(target_node_id)],
-                        "explanation": "Regenerating node branch",
-                    },
-                }
-            )
-            resp_dismiss = client.post(f"/api/chat/actions/{msg_id}/confirm", json={"is_confirmed": False})
-            assert resp_dismiss.status_code == 200
-            data_dismiss = resp_dismiss.json()
-            assert data_dismiss["is_confirmed"] is False
-            assert data_dismiss["status"] == "dismissed"
+        # 2. Test dismissal
+        mock_pool.fetchrow = AsyncMock(
+            return_value={
+                "id": msg_id,
+                "role": "assistant",
+                "content": "Proposal",
+                "user_id": uid,
+                "map_id": map_id,
+                "is_confirmed": None,
+                "metadata": "{}",
+                "created_at": datetime.now(UTC),
+                "proposed_action": {
+                    "action_type": "regen_node",
+                    "target_node_ids": [str(target_node_id)],
+                    "explanation": "Regenerating node branch",
+                },
+            }
+        )
+        resp_dismiss = client.post(f"/api/chat/actions/{msg_id}/confirm", json={"is_confirmed": False})
+        assert resp_dismiss.status_code == 200
+        data_dismiss = resp_dismiss.json()
+        assert data_dismiss["is_confirmed"] is False
+        assert data_dismiss["status"] == "dismissed"
     finally:
         app.dependency_overrides.pop(get_current_user, None)
         app.dependency_overrides.pop(get_mindmap_service, None)

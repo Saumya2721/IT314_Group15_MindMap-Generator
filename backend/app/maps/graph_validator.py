@@ -319,3 +319,50 @@ def get_node_descendant_ids(
                 queue.append(child)
 
     return descendants
+
+
+def get_removable_subtree_ids(
+    edges: list[dict[str, Any]],
+    target_node_id: UUID,
+    *,
+    include_target: bool = False,
+) -> tuple[set[UUID], set[UUID]]:
+    """Return ``(safe_to_delete_ids, preserved_descendant_ids)`` for a branch operation.
+
+    Preserves shared descendants and *their* downstream subtrees whenever an incoming
+    edge from outside the target subtree still reaches them once outgoing edges from
+    ``target_node_id`` are removed.
+    """
+    descendants = get_node_descendant_ids(edges, target_node_id)
+    if not descendants:
+        return ({target_node_id} if include_target else set()), set()
+
+    subtree = {target_node_id} | descendants
+    adj_without_target: dict[UUID, list[UUID]] = {}
+    external_entry_nodes: set[UUID] = set()
+
+    for edge in edges:
+        src = _normalize_uuid(edge.get("source_node_id") or edge.get("source"))
+        tgt = _normalize_uuid(edge.get("target_node_id") or edge.get("target"))
+        if not src or not tgt:
+            continue
+        if tgt in descendants and src not in subtree:
+            external_entry_nodes.add(tgt)
+        if src != target_node_id:
+            adj_without_target.setdefault(src, []).append(tgt)
+
+    preserved_descendants: set[UUID] = set()
+    bfs: deque[UUID] = deque(external_entry_nodes)
+    while bfs:
+        curr = bfs.popleft()
+        if curr in preserved_descendants or curr not in descendants:
+            continue
+        preserved_descendants.add(curr)
+        for nxt in adj_without_target.get(curr, []):
+            if nxt in descendants and nxt not in preserved_descendants:
+                bfs.append(nxt)
+
+    removable = descendants - preserved_descendants
+    if include_target:
+        removable.add(target_node_id)
+    return removable, preserved_descendants
