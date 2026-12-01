@@ -209,13 +209,24 @@ def test_node_regeneration_intake_202():
     }
 
     async def mock_conn_fetchrow(query, *args):
+        if "public.nodes" in query:
+            return await mock_fetchrow(query, *args)
         if "generation_jobs" in query:
             return job_row
+        if "public.mind_maps" in query:
+            return {"version": 1}
         return {"id": uuid.uuid4()}
+
+    async def mock_conn_fetchval(query, *args):
+        if "FROM public.mind_maps" in query:
+            return 1
+        if "generation_jobs" in query:
+            return None
+        return uuid.uuid4()
 
     mock_conn.transaction.return_value.__aenter__.return_value = mock_conn
     mock_conn.fetchrow = AsyncMock(side_effect=mock_conn_fetchrow)
-    mock_conn.fetchval = AsyncMock(return_value=uuid.uuid4())
+    mock_conn.fetchval = AsyncMock(side_effect=mock_conn_fetchval)
     mock_conn.fetch = AsyncMock(return_value=[])
     mock_conn.execute = AsyncMock()
 
