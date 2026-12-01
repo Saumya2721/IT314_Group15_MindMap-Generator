@@ -126,14 +126,6 @@ app/
 5. The LangGraph pipeline synthesizes a new mind map adhering to the new instruction while grounding factual claims in the original seed context.
 6. On `/internal/jobs/{id}/complete`, the backend replaces previous nodes/edges atomically and updates the map.
 
-### 3.3 Quick Generation Flow (`POST /api/maps/quick-generate`)
-
-- Designed for rapid UI creation or quick CLI access without requiring multi-step uploads.
-- Strictly adheres to the **single-path architecture**: generates a map ID and job ID, commits a `pending` job to PostgreSQL, and enqueues to Redis.
-- Instead of returning 202 immediately, the endpoint asynchronously polls the database up to 60 seconds.
-- If the worker completes generation within the window, it returns HTTP 200 with the full mind map graph.
-- If generation exceeds 60 seconds, it gracefully returns HTTP 202 with the standard polling URL.
-
 ---
 
 ## 4. Database Architecture & Lifecycle State Machine
