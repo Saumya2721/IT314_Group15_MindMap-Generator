@@ -59,6 +59,7 @@ class BranchContext(BaseModel):
     target_node_label: str | None = None
     target_node_description: str | None = None
     descendant_ids: list[str] = Field(default_factory=list)
+    preserved_descendant_ids: list[str] = Field(default_factory=list)
     ancestor_labels: list[str] = Field(default_factory=list)
     parent_edge: dict[str, Any] | None = None
     parent_edges: list[dict[str, Any]] = Field(default_factory=list)
