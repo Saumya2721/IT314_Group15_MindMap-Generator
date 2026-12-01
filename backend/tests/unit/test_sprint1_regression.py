@@ -272,7 +272,17 @@ def test_sprint1_canvas_load_returns_single_root_graph_payload():
 
     client = TestClient(app)
     orig_pool = getattr(app.state, "pool", None)
-    app.state.pool = MagicMock()
+    mock_pool = MagicMock()
+    mock_conn = MagicMock()
+    mock_tx = MagicMock()
+    mock_tx.__aenter__ = AsyncMock(return_value=mock_conn)
+    mock_tx.__aexit__ = AsyncMock(return_value=None)
+    mock_conn.transaction.return_value = mock_tx
+    mock_acquire = MagicMock()
+    mock_acquire.__aenter__ = AsyncMock(return_value=mock_conn)
+    mock_acquire.__aexit__ = AsyncMock(return_value=None)
+    mock_pool.acquire.return_value = mock_acquire
+    app.state.pool = mock_pool
 
     with (
         patch("maps.routes.assert_map_owner", new_callable=AsyncMock, return_value=True),
@@ -307,7 +317,17 @@ def test_sprint1_graph_validate_endpoint_rejects_invalid_maps():
 
     client = TestClient(app)
     orig_pool = getattr(app.state, "pool", None)
-    app.state.pool = MagicMock()
+    mock_pool = MagicMock()
+    mock_conn = MagicMock()
+    mock_tx = MagicMock()
+    mock_tx.__aenter__ = AsyncMock(return_value=mock_conn)
+    mock_tx.__aexit__ = AsyncMock(return_value=None)
+    mock_conn.transaction.return_value = mock_tx
+    mock_acquire = MagicMock()
+    mock_acquire.__aenter__ = AsyncMock(return_value=mock_conn)
+    mock_acquire.__aexit__ = AsyncMock(return_value=None)
+    mock_pool.acquire.return_value = mock_acquire
+    app.state.pool = mock_pool
 
     with patch("maps.routes.assert_map_owner", new_callable=AsyncMock, return_value=True):
         try:
