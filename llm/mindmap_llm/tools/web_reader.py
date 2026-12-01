@@ -288,14 +288,75 @@ def html_to_markdown(html_content: str, base_url: str | None = None) -> tuple[st
                 lines.append(f"\n{prefix} {text}\n")
             return
 
-        # Paragraphs & divs
+        # Paragraphs & structural containers (preserve mixed text and inline markup like <strong>, <a>, <em>)
         if tag in ("p", "div", "section", "article"):
-            text = node.text_content().strip()
-            if text and len(node) == 0:  # Leaf text container
-                lines.append(f"\n{text}\n")
-            else:
-                for child in node:
+            block_tags = {
+                "h1",
+                "h2",
+                "h3",
+                "h4",
+                "h5",
+                "h6",
+                "p",
+                "div",
+                "section",
+                "article",
+                "ul",
+                "ol",
+                "li",
+                "blockquote",
+                "pre",
+                "table",
+                "hr",
+            }
+
+            def _collect_inline(el: Any, buf: list[str]) -> None:
+                el_tag = getattr(el, "tag", None)
+                if isinstance(el_tag, str) and el_tag.lower() == "br":
+                    buf.append(" ")
+                    return
+                if el.text:
+                    buf.append(el.text)
+                for ch in el:
+                    ch_tag = getattr(ch, "tag", None)
+                    if not isinstance(ch_tag, str):
+                        if ch.tail:
+                            buf.append(ch.tail)
+                        continue
+                    _collect_inline(ch, buf)
+                    if ch.tail:
+                        buf.append(ch.tail)
+
+            has_block_child = any(
+                isinstance(getattr(ch, "tag", None), str) and ch.tag.lower() in block_tags for ch in node
+            )
+            if not has_block_child:
+                inline_buf: list[str] = []
+                _collect_inline(node, inline_buf)
+                text = " ".join("".join(inline_buf).split())
+                if text:
+                    lines.append(f"\n{text}\n")
+                return
+
+            inline_buf = []
+            if node.text:
+                inline_buf.append(node.text)
+            for child in node:
+                ch_tag = getattr(child, "tag", None)
+                if isinstance(ch_tag, str) and ch_tag.lower() in block_tags:
+                    flushed = " ".join("".join(inline_buf).split())
+                    if flushed:
+                        lines.append(f"\n{flushed}\n")
+                    inline_buf.clear()
                     _process_node(child, depth)
+                else:
+                    if isinstance(ch_tag, str):
+                        _collect_inline(child, inline_buf)
+                if child.tail:
+                    inline_buf.append(child.tail)
+            flushed = " ".join("".join(inline_buf).split())
+            if flushed:
+                lines.append(f"\n{flushed}\n")
             return
 
         # List items
