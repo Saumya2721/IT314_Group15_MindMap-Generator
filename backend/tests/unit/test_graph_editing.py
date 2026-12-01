@@ -676,7 +676,21 @@ def test_edge_patch_and_delete(test_client_and_user):
     assert res.status_code == 200
     assert res.json()["label"] == "new_label"
 
-    # Delete
+    # Delete redundant edge (node_c stays connected to root_id via node_b)
+    root_id, node_b, node_c = uuid4(), uuid4(), uuid4()
+    mock_conn.fetch = AsyncMock(
+        side_effect=[
+            [
+                {"id": root_id, "map_id": map_id, "label": "Root", "node_type": "root"},
+                {"id": node_b, "map_id": map_id, "label": "Branch", "node_type": "branch"},
+                {"id": node_c, "map_id": map_id, "label": "Child", "node_type": "default"},
+            ],
+            [
+                {"id": uuid4(), "map_id": map_id, "source_node_id": root_id, "target_node_id": node_b},
+                {"id": uuid4(), "map_id": map_id, "source_node_id": node_b, "target_node_id": node_c},
+            ],
+        ]
+    )
     res = client.delete(f"/api/maps/{map_id}/edges/{edge_id}")
     assert res.status_code == 200
     assert "deleted successfully" in res.json()["message"]
@@ -719,6 +733,7 @@ def test_batch_graph_update_wholesale_full_sync(test_client_and_user):
     app.state.pool = mock_pool
 
     payload = {
+        "expected_version": 9,
         "nodes": [
             {"id": str(r_id), "label": "Root"},
             {"id": str(c_id), "label": "Child"},

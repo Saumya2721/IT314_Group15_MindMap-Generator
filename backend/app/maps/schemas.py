@@ -68,6 +68,14 @@ class EdgeUpdate(BaseModel):
     label: str | None = Field(None, max_length=100)
     edge_data: dict[str, Any] | None = None
 
+    @model_validator(mode="after")
+    def validate_non_null_endpoints(self) -> EdgeUpdate:
+        if "source_node_id" in self.model_fields_set and self.source_node_id is None:
+            raise ValueError("source_node_id cannot be null")
+        if "target_node_id" in self.model_fields_set and self.target_node_id is None:
+            raise ValueError("target_node_id cannot be null")
+        return self
+
 
 class JobCancelRequest(BaseModel):
     """Optional payload when cancelling an active generation/regeneration job."""
@@ -119,6 +127,14 @@ class BatchEdgeUpdateItem(BaseModel):
     label: str | None = Field(None, max_length=100)
     edge_data: dict[str, Any] | None = None
 
+    @model_validator(mode="after")
+    def validate_non_null_endpoints(self) -> BatchEdgeUpdateItem:
+        if "source_node_id" in self.model_fields_set and self.source_node_id is None:
+            raise ValueError("source_node_id cannot be null")
+        if "target_node_id" in self.model_fields_set and self.target_node_id is None:
+            raise ValueError("target_node_id cannot be null")
+        return self
+
 
 class BatchGraphUpdateRequest(BaseModel):
     """Atomic multi-operation graph modification supporting optimistic versioning."""
@@ -145,6 +161,14 @@ class BatchGraphUpdateRequest(BaseModel):
         True,
         description="Whether to run complete graph validation (single root, no cycles, connected) before committing",
     )
+
+    @model_validator(mode="after")
+    def validate_wholesale_contract(self) -> BatchGraphUpdateRequest:
+        if (self.nodes is None) != (self.edges is None):
+            raise ValueError("Full graph synchronization requires both 'nodes' and 'edges' together.")
+        if self.nodes is not None and self.expected_version is None:
+            raise ValueError("expected_version is required for full graph synchronization.")
+        return self
 
 
 class ValidateGraphRequest(BaseModel):

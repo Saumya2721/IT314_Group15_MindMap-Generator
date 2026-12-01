@@ -183,6 +183,16 @@ def validate_graph_structure(
 
     root_id = candidate_roots[0]
 
+    # Validate explicit root node_type consistency (DR-02):
+    # Legacy all-default maps (no explicit 'root') remain valid, while a second
+    # 'root' designation or 'root' on a non-root node is rejected.
+    for nid, node in node_id_map.items():
+        ntype = str(node.get("node_type") or "").strip().lower()
+        if ntype == "root" and nid != root_id:
+            errors.append(
+                f"Node '{nid}' cannot be designated as 'root' because '{root_id}' is already the unique root concept (DR-02)."
+            )
+
     # 4. Cycle Detection using Kahn's Algorithm (Topological Sort)
     # A directed graph is acyclic if and only if topological sort visits all nodes
     kahn_in_degrees = dict(in_degrees)
@@ -290,6 +300,40 @@ def find_root_node_id(
 
     roots = [nid for nid, count in incoming.items() if count == 0]
     return roots[0] if len(roots) == 1 else None
+
+
+def is_root_node(
+    node: dict[str, Any] | None,
+    nodes: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+) -> bool:
+    """Return True if *node* is explicitly tagged 'root' or is the map's unique structural root."""
+    if not node:
+        return False
+    if str(node.get("node_type") or "").strip().lower() == "root":
+        return True
+    node_id = _normalize_uuid(node.get("id"))
+    if node_id is None:
+        return False
+    structural_root = find_root_node_id(nodes, edges)
+    return structural_root is not None and structural_root == node_id
+
+
+def reconcile_root_node_types(
+    nodes: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+) -> UUID | None:
+    """Ensure a single zero-in-degree structural root has node_type='root' and no non-root claims 'root'."""
+    structural_root = find_root_node_id(nodes, edges)
+    if structural_root is None:
+        return None
+    for n in nodes:
+        nid = _normalize_uuid(n.get("id"))
+        if nid == structural_root:
+            n["node_type"] = "root"
+        elif str(n.get("node_type") or "").strip().lower() == "root":
+            n["node_type"] = "default"
+    return structural_root
 
 
 def get_node_descendant_ids(
