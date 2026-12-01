@@ -69,7 +69,7 @@ The worker is completely decoupled from PostgreSQL and Supabase. The backend own
 ## Sprint 2 Core Capabilities
 
 ### 1. Partial Node & Branch Regeneration (`JobType.REGENERATE_NODE`)
-Allows users to select an existing concept on the canvas and regenerate only that subtree. The pipeline retrieves neighborhood context and branch-specific Pinecone embeddings, synthesizing fresh subtopics while preserving the parent connections.
+Allows users to select an existing concept on the canvas and regenerate only that subtree. The pipeline retrieves neighborhood context, merges `preserved_descendant_ids` from `branch_context` into `allowed_node_ids` for multi-parent DAG preservation (`_run_regenerate_node`), and pulls branch-specific Pinecone embeddings to synthesize fresh subtopics while preserving external parent links.
 
 ### 2. Conversational Assistant & Action Proposals (`mindmap_llm.chat`)
 - **Intent Classification**: Evaluates user chat queries to differentiate general inquiries/QA from graph modification instructions.
@@ -80,8 +80,9 @@ Allows users to select an existing concept on the canvas and regenerate only tha
 - **Abstract-Aware Compaction (`format_seed_content`)**: Identifies titles, abstracts, and key section headings in long academic PDFs, compressing raw 12k+ token prompts into ~3.2k tokens to prevent HTTP 413 Payload Too Large errors.
 - **Groq OTPM Clamping (`groq_provider.py`)**: Clamps requested output tokens to 900 for Qwen 27B on-demand models to respect Groq's 1,000 OTPM limit and prevent HTTP 429 Rate Limit Exceeded errors.
 - **Edge Label Guarantee**: Automatically infers or defaults edge relationship labels to `"relates to"` if omitted, ensuring all edges render meaningful taxonomy badges.
-- **Terminal Delivery & Cancellation Safety**: `JobCallbackClient` locks `_terminal_sent` only after delivery succeeds, Redis replay queueing succeeds, or the backend returns HTTP `409` (so `tasks._send_terminal` still runs `fail()` fallback when both Redis replay and HTTP delivery fail). Pre-flight `check_status()` and HTTP `409` `progress()` responses abort cancelled jobs cleanly via `JobTerminatedError`.
-- **Configurable Two-Pass Generation**: Full two-pass generation pipeline (Outline Generation → Parallel Branch Expansion → Graph Synthesis) available via `ENABLE_TWO_PASS=True`.
+- **Root Type & Graph Validation**: Prompts (`orchestration/prompts.py`) and two-pass merging (`merge_expanded_branches`) emit `"node_type": "root"` on the global root so UI and backend root protections align out of the box.
+- **Terminal Delivery & Cancellation Safety**: `WorkerSettings.allow_abort_jobs = True` enables ARQ job aborts, `JobCallbackClient` locks `_terminal_sent` only after delivery succeeds, Redis replay queueing succeeds, or the backend returns HTTP `409` (so `tasks._send_terminal` still runs `fail()` fallback when both Redis replay and HTTP delivery fail), and `progress()` treats both HTTP `404` and `409` plus pre-flight `check_status()` as `JobTerminatedError`.
+- **Configurable Two-Pass Generation**: Full two-pass generation pipeline (Outline Generation → Parallel Branch Expansion → Graph Synthesis via `merge_expanded_branches`) available via `ENABLE_TWO_PASS=True`.
 
 ---
 
@@ -128,17 +129,23 @@ The decision model is used exclusively for fast classification and reranking, ne
 ```text
 llm/
 ├── mindmap_llm/
-│   ├── callback/          # Internal HTTP callback client (progress, complete, fail)
+│   ├── callback/          # Internal HTTP callback client (progress, complete, fail, abort on 404/409)
+│   ├── chat/              # Conversational QA, intent classification, action proposals, memory
 │   ├── contracts/         # Wire contract models (GenerationRequest, GenerationResult, NodeDraft, EdgeDraft)
-│   ├── embeddings/        # Pluggable embedding providers (HuggingFace, base interface)
-│   ├── orchestration/     # LangGraph state machine, nodes, prompts, and dependency container
-│   ├── providers/         # Primary LLM and decision model adapters (Groq, Jev, fallback chain)
+│   ├── dynamic_config/    # Runtime pipeline configuration client fetched from /internal/config
+│   ├── embeddings/        # Pluggable embedding providers (HuggingFace, Cloudflare, FastEmbed)
+│   ├── ingestion/         # Multi-modal extractors (PDF, DOCX, PPTX, Vision, SSRF-guarded Web Reader)
+│   ├── memory/            # Post-turn long-term memory extraction, decay/dedup scoring, & proposal client
+│   ├── orchestration/     # LangGraph state machine, nodes, two-pass expansion, token budgeting, prompts
+│   ├── providers/         # Primary LLM and decision model adapters (Groq, OpenAI, Jev, fallback chain)
 │   ├── rag/               # Pinecone hybrid vector store (per-map namespace), chunking, retrieval
+│   ├── research/          # Bounded research subgraph, Redis cache, query planner, dedup
 │   ├── scripts/           # Index management (create_pinecone_index.py) and local tester (run_local.py)
 │   ├── seed/              # Document normalizers (PDF, text, OCR image parsing)
-│   ├── tools/             # Research tools (Tavily web search, arXiv)
-│   └── worker/            # ARQ worker settings, signed URL file fetcher, task entry point
-├── tests/                 # Pytest test suite with zero external dependencies
+│   ├── tools/             # Research tools (Tavily, Wikipedia, Semantic Scholar, arXiv, Page Reader)
+│   ├── validation/        # Pydantic draft validation & Kahn cycle / reachability checks
+│   └── worker/            # ARQ worker settings (`allow_abort_jobs=True`), file fetcher, task entrypoints
+├── tests/                 # Pytest test suite with zero external dependencies (incl. `evaluation/`)
 └── pyproject.toml         # uv dependencies & tool configuration
 ```
 

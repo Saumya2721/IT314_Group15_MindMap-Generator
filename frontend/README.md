@@ -9,8 +9,8 @@ A modern, topological visual workspace that transforms raw, unstructured thought
 MINDWEAVE is an intellectual atelier designed to help researchers, thinkers, and builders organize complex ideas into structured taxonomy. The frontend combines:
 - **Dual-Defense Authentication & Security**: Session persistence anchored by secure `HttpOnly` cookies combined with tab-scoped in-memory tokens.
 - **Curated Archive Dashboard**: Paginated listing (`limit=20` with `"Load more maps"` in `MindMapContext.jsx` / `DashboardPage.jsx`), search, sorting, and management of user-owned mind maps directly from PostgreSQL.
-- **Multi-Modal Synthesis Ingestion**: Thought capture studio supporting topics, stream-of-consciousness raw notes, and academic document/image uploads (`.pdf`, `.png`, `.jpg`, `.txt`).
-- **Truthful Generation Pipeline**: Dynamic progress tracking powered by asynchronous ARQ background workers with bounded backoff polling and a unified **Cancel** flow + confirmation dialog (`POST /api/maps/{id}/jobs/{job_id}/cancel`) alongside `"Run in background"`.
+- **Multi-Modal Synthesis Ingestion**: Thought capture studio supporting topics, stream-of-consciousness raw notes, document/image uploads (`.pdf`, `.docx`, `.pptx`, `.png`, `.jpg`, `.webp`, `.txt`), and SSRF-validated URL seeds (`seed_url`).
+- **Truthful Generation Pipeline**: Dynamic progress tracking powered by asynchronous ARQ background workers with bounded backoff polling, `latest_job_type`-aware routing (`DashboardPage`, `EditorPage`, `GeneratingPage`), and a unified **Cancel** flow + confirmation dialog (`GenerationProgressView.jsx` awaiting in-flight dispatch and resuming polling on cancel failure) alongside `"Run in background"`.
 - **Topological Knowledge Graph**: Visual graph presentation powered by `@xyflow/react` rendering rooted DAGs with cross-links.
 
 ---
@@ -84,13 +84,11 @@ MINDWEAVE implements an enterprise **Dual-Defense Architecture**:
 ### Sprint 2 Delivered Capabilities
 - **Interactive Editing Canvas (`@xyflow/react` v12.4.4)**:
   - Free-form node dragging with persistent Cartesian coordinates (`PATCH /api/maps/{id}/graph`) and Optimistic Concurrency Control (`expected_version`, refusing saves when graph version is missing and syncing `mapVersion` after in-editor regeneration).
-  - Autosave state machine (`useSaveStatus`) with visual status badge (`Saving...`, `Saved`, `Save failed (Retry)`), debounced persistence, Back-button `flushSave()` before navigation, and dirty-guarded window focus revalidation.
+  - Serialized autosave queue (`useSaveStatus`) preventing overlapping saves from reusing stale `expected_version` values, with visual status badge (`Saving...`, `Saved`, `Save failed (Retry)`), Back-button `flushSave()` before navigation (deduplicated via `backRequestSeqRef`), and dirty-guarded window focus revalidation.
   - Custom nodes: `RootNode` (central theme), `BranchNode` (thematic groupings), `ConceptNode` (detailed insights).
 - **Node & Edge CRUD**:
-  - `AddNodeDialog`: Create root, branch, or concept nodes with auto-selected parents.
-  - In-place text editing for labels and descriptions with blur-to-save.
-  - Interactive edge drawing, custom relationship labels, and `EdgeInspector` with cycle detection.
-  - Optimistic updates with automatic rollback on failed network requests.
+  - `AddNodeDialog` & `connectionGuards.js`: Structural root detection (`findStructuralRootNode`, `isRootNode`) preventing duplicate roots or incoming edges to root across both `"root"`-typed and legacy all-`"default"` graphs.
+  - Unified autosave persistence for Add Node and edge edits in `EditorWorkspace.jsx`, in-place label/description editing, interactive edge drawing with cycle & root-target validation, and `EdgeInspector`.
 - **Cycle-Safe Outline View (`OutlineView.jsx`)**:
   - Full-featured hierarchical outline view with collapsible branches (`▼` / `►`).
   - Small inline badges displaying relationship labels (e.g. *"formulated as"*, *"depends on"*).
@@ -140,31 +138,50 @@ frontend/
     ├── styles/
     │   └── index.css                 # Global tokens, typography, and palette
     ├── services/
+    │   ├── adminService.js           # Admin analytics, user management, & runtime config APIs
     │   ├── apiClient.js              # Modular fetch client with auto-refresh & credentials
     │   ├── authService.js            # Live auth endpoints (/auth/login, /signup, /me, etc.)
+    │   ├── exportService.js          # PNG, PDF, and Markdown export generation
+    │   ├── memoryService.js          # Long-term agent memory CRUD & GDPR export APIs
     │   └── mindMapService.js         # Mind map CRUD, generation, polling, and graph APIs
     ├── utils/
+    │   ├── connectionGuards.js       # Structural root detection, cycle checks, & edge guards
     │   ├── formatters.js             # Date/time, relative formats, avatar utilities
     │   ├── graphAdapter.js           # Backend DAG to React Flow format adapter
-    │   └── layout.js                 # Fallback topological coordinates calculator
+    │   ├── layout.js                 # Fallback topological coordinates calculator
+    │   └── uploadValidation.js       # File extension/size & private-IP URL validation
     ├── context/
     │   ├── AuthContext.jsx           # Global user authentication & cookie hydration
-    │   └── MindMapContext.jsx        # Map state, drafts, and bookmarks context
+    │   └── MindMapContext.jsx        # Map state, pagination, search, and bookmarks context
+    ├── pages/
+    │   ├── admin/                    # AdminPage & AdminPipelineConfigPage (`/admin/*`)
+    │   ├── memory/                   # MemoryPage (`/memory`)
+    │   ├── CreateMapPage.jsx         # Seed intake studio (purpose, files, URL)
+    │   ├── DashboardPage.jsx         # Search, pagination, Archive, & job-type routing
+    │   ├── EditorPage.jsx            # Loaded editor / active-generation resume wrapper
+    │   ├── GeneratingPage.jsx        # Initial generation & full-regeneration progress page
+    │   └── LoginPage.jsx / OAuthCallbackPage.jsx / ResetPasswordPage.jsx
     └── components/
         ├── layout/
         │   ├── AppHeader.jsx         # Sticky application header & profile menu
         │   └── AppFooter.jsx         # Application footer
         ├── dashboard/
-        │   ├── MindMapCard.jsx       # Mind map card with database metadata
-        │   └── MindMapCard.css       # Card styling
+        │   └── MindMapCard.jsx       # Mind map card with database metadata
         ├── generator/
         │   ├── ArchivalStepper.jsx   # Truthful 4-stage pipeline stepper
-        │   └── ArchivalStepper.css   # Progress bar styling
+        │   └── GenerationProgressView.jsx # Polling, Cancel-mid-dispatch wait, & poll recovery
+        ├── history/
+        │   └── VersionHistoryPanel.jsx # Snapshot timeline, preview canvas, & restore
         └── canvas/
+            ├── AddNodeDialog.jsx     # Hierarchy node creation dialog with root guard
+            ├── ChatPanel.jsx         # Topological assistant & confirm/dismiss diff cards
+            ├── EdgeInspector.jsx     # Relationship label & delete drawer
+            ├── EditorWorkspace.jsx   # Interactive studio, serialized autosave, & Back flush
             ├── MindMapCanvas.jsx     # @xyflow/react canvas viewport
-            ├── MindMapCanvas.css     # Canvas container and background styling
-            ├── CanvasTopBar.jsx      # Top bar with title, export, and regenerate triggers
-            ├── NodeInspector.jsx     # Read-only node inspection drawer
+            ├── NodeInspector.jsx     # Node inspector drawer, comments, & branch regen
+            ├── OutlineView.jsx       # Cycle-safe collapsible outline view
+            ├── useCanvasState.js     # Graph state, undo/redo, & Top-to-Bottom helpers
+            ├── useSaveStatus.js      # Serialized debounce/flush/retry save state machine
             └── nodes/
                 ├── RootNode.jsx      # Central origin node
                 ├── BranchNode.jsx    # Primary thematic branch node

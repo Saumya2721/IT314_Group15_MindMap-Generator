@@ -10,12 +10,11 @@ The codebase is organized into four strictly decoupled workspaces:
 
 ```text
 IT314_Group15_MindMap-Generator/
-├── backend/                  # FastAPI REST API, Supabase auth, Postgres asyncpg, storage
-├── llm/                      # Detached ARQ background worker, LangGraph engine, Pinecone RAG
+├── backend/                  # FastAPI REST API, Supabase auth, Postgres asyncpg, storage (mirrors contracts in app/contracts/)
+├── llm/                      # Detached ARQ background worker, LangGraph engine, Pinecone RAG (mirrors contracts in mindmap_llm/contracts/)
 ├── frontend/                 # React 18 SPA, Vite, @xyflow/react canvas, warm editorial UI
-├── supabase/                 # PostgreSQL migrations, RLS policies, storage bucket config
-├── docs/                     # Course specifications, requirements, and engineering rules
-├── contracts/                # Shared wire contracts (symlinked/mirrored into backend & llm)
+├── supabase/                 # PostgreSQL migrations, RLS policies, pgTAP tests, storage bucket config
+├── docs/                     # Architecture, requirements, deployment reviews, pending/deferred issues
 └── AGENT.md                  # This master agent instruction document
 ```
 
@@ -46,29 +45,31 @@ IT314_Group15_MindMap-Generator/
 - PostgreSQL table `public.generation_jobs` enforces strict status transitions:
   - Jobs that have started (`started_at IS NOT NULL`) **cannot** have terminal status `rejected`. They must be set to `failed`.
   - Only jobs that never started (`started_at IS NULL`) can be set to `rejected`.
-- Internal callback handlers in `backend/app/routes/internal.py` must strictly uphold this rule.
+- Internal callback handlers in `backend/app/routes/internal.py` and replacement helpers (`replace_map_graph`, `replace_node_branch` in `backend/db/repository.py`) must strictly uphold this rule: version-conflict handlers cap `progress_percent <= 99` when transitioning to `'failed'`, and displaced jobs set `status = 'rejected', progress_percent = 0` when `started_at IS NULL` vs `'failed'` (`<= 99`) when running.
+- `report_progress` returns `409 Conflict` if zero pending/running rows match, `WorkerSettings` enables `allow_abort_jobs = True`, and `JobCallbackClient.progress()` aborts via `JobTerminatedError` on both `404` and `409`.
 - Callback failure recovery: If an internal HTTP callback fails, the worker must catch the exception, retry, and ensure the job in PostgreSQL does not hang in `running`.
 
 ### Invariant 4: Topological DAG Integrity & Edge Safety
-- **Exactly One Root (DR-02)**: The synthesized mind map must have exactly one root node (in-degree = 0).
+- **Exactly One Root (DR-02)**: The synthesized mind map must have exactly one root node (in-degree = 0). Prompts and `merge_expanded_branches` emit `"node_type": "root"` on the global root, `internal.py` calls `reconcile_root_node_types`, and node creation/update endpoints reject promoting a second `'root'` node. Legacy all-`'default'` graphs remain supported via structural zero-in-degree root resolution (`find_root_node_id`, `is_root_node`, frontend `isRootNode`).
 - **DAG Cross-Links Preserved**: Mind maps are directed acyclic graphs, **not** strict hierarchical trees. Cross-links (nodes with multiple parents) are deliberate and must never be pruned or collapsed.
 - **Full Reachability (DR-03)**: Every non-root node must be reachable via directed edges originating from the central root node (`_validate_single_root` enforces both Kahn cycle detection and full directed BFS reachability).
 - **Unique IDs (DR-01)**: All node identifiers must be unique.
-- **No Self-Loops, Locked Cycle Detection & Diamond Subtree Preservation**: Edge creation and route reconnection (`PATCH /api/maps/{id}/edges/{edge_id}` accepting `source_node_id`/`target_node_id`) must acquire `lock_map_for_mutation`, verify same-map endpoint ownership, reject self-loops (`source == target`), and run BFS cycle detection (`check_edge_creates_cycle`). Branch deletions and replacements use `get_removable_subtree_ids` so shared multi-parent descendants and their downstream tails survive.
-- **Root Node Protection**: Direct node deletion (`DELETE /api/maps/{id}/nodes/{node_id}`), action proposals in chat, and canvas mutations must reject deleting the central root node (`node_type == 'root'`).
+- **No Self-Loops, Locked Cycle/Orphan Validation & Diamond Subtree Preservation**: Edge creation, reconnection (`PATCH /api/maps/{id}/edges/{edge_id}`), single-edge deletion (`DELETE /api/maps/{id}/edges/{edge_id}`), and public batch graph writes (`PUT`/`PATCH /api/maps/{id}/graph`, always running topology validation regardless of `validate_graph=False`) must acquire `lock_map_for_mutation`, reject explicit `null` endpoints on `EdgeUpdate`/`BatchEdgeUpdateItem`, reject self-loops (`source == target`), run cycle detection (`check_edge_creates_cycle`), and validate full reachability (`validate_graph_structure`) before commit. `prepare_locked_branch_regeneration` (`backend/app/services/branch_regen.py`), `_run_regenerate_node`, and `replace_node_branch` isolate `preserved_descendant_ids`, pass them into `allowed_node_ids`, skip re-inserting retained descendants, deduplicate edges against surviving edges, and validate the merged DAG.
+- **Root Node Protection**: Direct node deletion (`DELETE /api/maps/{id}/nodes/{node_id}`), action proposals in chat, `AddNodeDialog.jsx`, and canvas mutations must reject deleting the central structural root node (`node_type == 'root'` or unique zero-in-degree root) and prevent creating second roots. Unsupported `tags`/`theme` fields in `UpdateMap` are rejected with HTTP `422`.
 
 ### Invariant 5: Regeneration Safety & Unified Server-Side Cancellation (P0 Invariant)
-- **Never Delete Existing Maps on Regeneration**:
-  - Initial generation from scratch may clean up its empty placeholder draft (`delete_empty_draft=True` when `node_count == 0` and `job_type == 'generate'`) if generation fails or is canceled.
+- **Never Delete Existing Maps on Cancellation or Regeneration**:
+  - For safety against unlocked storage-vs-edit deletion races, `POST /api/maps/{id}/jobs/{job_id}/cancel` retains empty drafts and Supabase Storage files (`deleted_draft=False`), while `DashboardPage.jsx` filters out empty inactive drafts. Durable locked draft/storage cleanup on cancel remains tracked in `docs/pending-and-deferred-issues.md`.
   - Full map regeneration or branch regeneration (`isRegeneration === true` or existing nodes count > 0) **must never** delete the mind map or its existing graph on failure or cancellation.
-- **Unified Cancel Flow (`POST /api/maps/{id}/jobs/{job_id}/cancel`)**: `GenerationProgressView.jsx` exposes a unified **Cancel** action (`"Cancel generation"` / `"Cancel regeneration"`) with a confirmation dialog wired to server-side cancellation (`rejected` if never started, `failed` if running, plus best-effort ARQ `abort()`, while `JobCallbackClient` stops via `JobTerminatedError` on HTTP `409` or pre-flight `already_terminal` check), alongside `"Run in background"`.
+- **Unified Cancel Flow & Mid-Dispatch Safety (`POST /api/maps/{id}/jobs/{job_id}/cancel`)**: `GenerationProgressView.jsx` exposes a unified **Cancel** action (`"Cancel generation"` / `"Cancel regeneration"`) with a confirmation dialog (`"Keep generating"` / `"Confirm cancel"`). If Cancel is confirmed while initial `generateMap` dispatch is still in flight, it awaits the server `job_id` before calling `cancelJob`, and automatically resumes polling if `cancelJob` fails (`pollResumeTick`), alongside `"Run in background"`.
+- **Job-Type Routing (`list_maps`, `get_map`, `search_maps`)**: All three queries share a lateral subquery limited to `job_type IN ('generate', 'regenerate_full', 'regenerate_node')` (active jobs ordered first) and return `latest_job_type` so only active `generate`/`regenerate_full` jobs route to the full-page generator, leaving `chat_turn` and `regenerate_node` in Editor.
 - **Polled Job Ref Guard**: Any job polled from `location.state.jobId` in `GeneratingPage.jsx` must be guarded by `polledJobIdRef` to prevent infinite polling loops on component re-renders.
 - **Canonical Editor Redirect**: Upon job completion (`job.status === 'completed'`), the client must navigate to `/editor/${targetMapId}` with `{ replace: true, state: { mode: 'editor' } }` to ensure URL and view state are synchronized.
 
 ### Invariant 6: Optimistic Concurrency Control (OCC) & Snapshot Consistency
-- Graph persistence (`PATCH /api/maps/{id}/graph`) requires `expected_version`. If a concurrent update bumped the map version, the backend returns `409 Conflict`.
-- `GET /api/maps/{id}` returns `version`, `GET /api/maps/{id}/graph` reads version/nodes/edges inside a `REPEATABLE READ` read-only transaction, `regenerate_full` locks the map and persists `base_map_version`, and `complete_job` defers `compute_branch_layout` until after the OCC version check.
-- Upon completing in-editor regeneration or restoring a snapshot (`POST /api/maps/{id}/snapshots/{id}/restore`), the client must update its `mapVersion` / `mapVersionRef` cleanly (`create_map_snapshot` fails loudly on missing version without silent fallbacks). `EditorWorkspace` awaits `autosave.flushSave()` before leaving via Back (blocking navigation on save failure), and `EditorPage` skips focus overwrites while local edits are unsaved.
+- Graph persistence (`PATCH /api/maps/{id}/graph`) requires `expected_version`. Wholesale (`nodes` + `edges`) public syncs reject missing `expected_version` or half-snapshots (`422`), while internal delta callers (`chat/routes.py`) remain supported. Concurrent `generate`/`regenerate` unique-index conflicts (`ActiveJobAlreadyExists`) translate to HTTP `409`.
+- `GET /api/maps/{id}` returns `version` and `latest_job_*`, `GET /api/maps/{id}/graph` reads version/nodes/edges inside a `REPEATABLE READ` read-only transaction, `prepare_locked_branch_regeneration` acquires `lock_map_for_mutation` **before** reading target/active jobs/graph and persists `base_map_version` in both HTTP and chat paths (`regenerate_full` likewise locks and persists `base_map_version`), and `complete_job` defers `compute_branch_layout` until after the OCC version check.
+- Frontend `useSaveStatus.js` serializes overlapping debounce/flush/retry saves sequentially via `activeSavePromiseRef` + `rerunRequestedRef`, and `EditorWorkspace.jsx` routes Add Node and edge edits through unified autosave without competing direct CRUD HTTP writes. Completing in-editor regeneration or restoring a snapshot synchronizes `mapVersion` / `mapVersionRef` cleanly (`create_map_snapshot` fails loudly on missing version). `EditorWorkspace` awaits `autosave.flushSave()` before leaving via Back (deduplicated with `backRequestSeqRef` and blocking navigation on save failure), and `EditorPage` skips focus overwrites while local edits are unsaved.
 
 ### Invariant 7: Sprint Delivery Status & Scope Boundaries
 - **Sprint 1 Delivered**: Thought capture, seed upload, background worker synthesis, and read-only graph visualization.
@@ -134,7 +135,7 @@ Every agent task must verify that the corresponding quality gates pass with **0 
 Set-Location "backend"
 python -m ruff format --check .     # Formatting check
 python -m ruff check .              # Ruff linter (0 errors)
-python -m mypy app                  # Mypy typecheck (0 errors across 52 source files)
+python -m mypy app                  # Mypy typecheck (0 errors across 53 source files)
 python -m pytest tests/unit -q      # Pytest unit tests (100% passing)
 ```
 
