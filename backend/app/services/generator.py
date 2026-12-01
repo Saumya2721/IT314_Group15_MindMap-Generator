@@ -299,6 +299,69 @@ def compute_incremental_layout(
             node["pos_y"] = round(_ROOT_Y + _ROW_HEIGHT, 1)
 
 
+def compute_branch_layout(
+    *,
+    target_node_id: str,
+    anchor_x: float,
+    anchor_y: float,
+    branch_nodes: list[dict[str, Any]],
+    branch_edges: list[dict[str, Any]],
+    retained_nodes: list[dict[str, Any]] | None = None,
+) -> None:
+    """Lay out a regenerated branch anchored below its persisted target node.
+
+    Translates the locally computed subtree so the target aligns to
+    ``(anchor_x, anchor_y)`` and resolves any bounding-box overlaps against
+    ``retained_nodes`` elsewhere on the canvas.
+    """
+    if not branch_nodes:
+        return
+
+    # Reset provisional branch coordinates so local TB spacing computes cleanly
+    for n in branch_nodes:
+        n["pos_x"] = 0.0
+        n["pos_y"] = 0.0
+
+    compute_layout(branch_nodes, branch_edges)
+
+    target_str = str(target_node_id)
+    target_entry = next((n for n in branch_nodes if str(n["id"]) == target_str), None)
+    if target_entry is not None:
+        rel_x = float(target_entry.get("pos_x", 0.0))
+        rel_y = float(target_entry.get("pos_y", _ROOT_Y))
+    else:
+        xs = [float(n.get("pos_x", 0.0)) for n in branch_nodes]
+        ys = [float(n.get("pos_y", _ROOT_Y)) for n in branch_nodes]
+        rel_x = (min(xs) + max(xs)) / 2.0
+        rel_y = min(ys) - _ROW_HEIGHT
+
+    dx = anchor_x - rel_x
+    dy = anchor_y - rel_y
+
+    occupied: list[tuple[float, float]] = [
+        (float(r.get("pos_x", 0.0)), float(r.get("pos_y", 0.0)))
+        for r in (retained_nodes or [])
+        if str(r.get("id")) != target_str
+    ]
+
+    for n in branch_nodes:
+        nid = str(n["id"])
+        if nid == target_str:
+            n["pos_x"] = round(anchor_x, 1)
+            n["pos_y"] = round(anchor_y, 1)
+            continue
+
+        px = float(n.get("pos_x", 0.0)) + dx
+        py = float(n.get("pos_y", 0.0)) + dy
+
+        while any(abs(oy - py) < (_ROW_HEIGHT * 0.7) and abs(ox - px) < _CARD_WIDTH for ox, oy in occupied):
+            px += _CARD_WIDTH + _SIBLING_GAP_X
+
+        n["pos_x"] = round(px, 1)
+        n["pos_y"] = round(py, 1)
+        occupied.append((n["pos_x"], n["pos_y"]))
+
+
 class MindMapGenerator:
     """Decoupled Mind Map Generator.
 

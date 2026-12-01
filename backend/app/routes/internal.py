@@ -17,7 +17,7 @@ from uuid import UUID
 from auth.dependencies import internal_key_matches
 from contracts.models import GenerationResult, JobType
 from core.config import settings
-from core.supabase import bearer, require_active_profile
+from core.supabase import bearer, require_active_profile, verify_access_token
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field, model_validator
@@ -34,6 +34,8 @@ from db.repository import (
     get_or_create_chat_thread,
     insert_chat_message,
     insert_seed_asset,
+    list_map_edges,
+    list_map_nodes,
     lock_map_for_mutation,
     persist_generated_graph,
     replace_map_graph,
@@ -110,12 +112,9 @@ async def verify_callback_auth(
     # Allow authenticated user who owns the map to check job status ONLY if explicitly allowed
     if allow_owner_user_token:
         try:
-            from core.supabase import anon_client
-
-            client = anon_client()
-            res = client.auth.get_user(raw_token)
-            if res and res.user and res.user.id:
-                owner_uid = UUID(str(res.user.id))
+            verified_user = await asyncio.to_thread(verify_access_token, raw_token)
+            if verified_user and getattr(verified_user, "id", None):
+                owner_uid = UUID(str(verified_user.id))
                 await asyncio.to_thread(require_active_profile, str(owner_uid))
                 is_owner = await pool.fetchval(
                     "SELECT 1 FROM public.mind_maps WHERE id = $1 AND user_id = $2",
@@ -278,8 +277,10 @@ async def report_complete(
                 detail=f"Cannot complete job: job has already reached terminal status '{job_row['status']}'",
             )
 
-        # P1-7: Compute visual layout coordinates if nodes default to (0, 0)
-        compute_layout(nodes_raw, edges_raw)
+        # P1-7: Defer layout for regenerate_node until after version check so we anchor to the persisted target node
+        is_branch_regen = job_type in ("regenerate_node", JobType.REGENERATE_NODE)
+        if not is_branch_regen:
+            compute_layout(nodes_raw, edges_raw)
 
         node_records = [
             NodeRecord(
@@ -381,6 +382,32 @@ async def report_complete(
                     "message": "Node regeneration skipped due to concurrent modification. User edits preserved.",
                     "receipt_id": str(job_id),
                 }
+
+            # R21: Lay out regenerated branch relative to the persisted target node coordinate
+            from maps.graph_validator import get_removable_subtree_ids
+            from services.generator import compute_branch_layout
+
+            existing_nodes = await list_map_nodes(conn, map_id)
+            existing_edges = await list_map_edges(conn, map_id)
+            removable_ids, _ = get_removable_subtree_ids(existing_edges, target_node_id, include_target=False)
+            retained_nodes = [n for n in existing_nodes if n.get("id") not in removable_ids]
+            target_pos_row = next((n for n in existing_nodes if str(n.get("id")) == str(target_node_id)), None)
+            if target_pos_row is not None:
+                compute_branch_layout(
+                    target_node_id=str(target_node_id),
+                    anchor_x=float(target_pos_row.get("pos_x", 0.0)),
+                    anchor_y=float(target_pos_row.get("pos_y", 0.0)),
+                    branch_nodes=nodes_raw,
+                    branch_edges=edges_raw,
+                    retained_nodes=retained_nodes,
+                )
+            else:
+                compute_layout(nodes_raw, edges_raw)
+
+            pos_by_id = {str(n["id"]): (float(n.get("pos_x", 0.0)), float(n.get("pos_y", 0.0))) for n in nodes_raw}
+            for nr in node_records:
+                if str(nr.id) in pos_by_id:
+                    nr.pos_x, nr.pos_y = pos_by_id[str(nr.id)]
 
             await replace_node_branch(
                 conn,
@@ -608,38 +635,50 @@ async def report_chat_complete(
 
     map_id = job_ctx["map_id"]
 
-    if payload.status == "failed":
-        async with transaction(pool) as conn:
-            await conn.execute(
-                """
-                UPDATE public.generation_jobs
-                   SET status = 'failed',
-                       started_at = COALESCE(started_at, now()),
-                       completed_at = now(),
-                       progress_percent = LEAST(progress_percent, 99),
-                       error_message = $2
-                 WHERE id = $1
-                """,
-                job_id,
-                payload.error or "Chat completion failed",
-            )
-        return {"status": "failed", "job_id": str(job_id), "map_id": str(map_id)}
-
     async with transaction(pool) as conn:
         job_row = await conn.fetchrow(
-            "SELECT id, status FROM public.generation_jobs WHERE id = $1 FOR UPDATE",
+            "SELECT id, status, started_at, progress_percent FROM public.generation_jobs WHERE id = $1 FOR UPDATE",
             job_id,
         )
         if not job_row:
             raise HTTPException(404, "Job not found")
 
-        if job_row["status"] == "completed":
+        if job_row["status"] in ("completed", "failed", "rejected"):
             return {
-                "status": "completed",
-                "message": "Already processed",
+                "status": job_row["status"],
+                "message": "Already finalized",
                 "receipt_id": str(job_id),
                 "already_processed": True,
             }
+
+        if payload.status == "failed":
+            if job_row["started_at"] is None:
+                await conn.execute(
+                    """
+                    UPDATE public.generation_jobs
+                       SET status = 'rejected',
+                           completed_at = now(),
+                           progress_percent = 0,
+                           error_message = $2
+                     WHERE id = $1 AND status = 'pending'
+                    """,
+                    job_id,
+                    payload.error or "Chat completion rejected",
+                )
+                return {"status": "rejected", "job_id": str(job_id), "map_id": str(map_id)}
+            await conn.execute(
+                """
+                UPDATE public.generation_jobs
+                   SET status = 'failed',
+                       completed_at = now(),
+                       progress_percent = LEAST(progress_percent, 99),
+                       error_message = $2
+                 WHERE id = $1 AND status = 'running'
+                """,
+                job_id,
+                payload.error or "Chat completion failed",
+            )
+            return {"status": "failed", "job_id": str(job_id), "map_id": str(map_id)}
 
         # 1. Fetch map owner and ensure chat thread exists
         map_owner = await conn.fetchval("SELECT user_id FROM public.mind_maps WHERE id = $1", map_id)
