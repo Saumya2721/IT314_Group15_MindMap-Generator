@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import secrets
-from collections import deque
+import sys
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -19,7 +19,7 @@ from contracts.models import DetailLevel, GenerationRequest
 from contracts.models import JobType as ContractJobType
 from core.config import settings
 from fastapi import HTTPException
-from maps.graph_validator import get_node_descendant_ids
+from maps.graph_validator import get_node_descendant_ids  # noqa: F401
 from services.generator import MindMapGenerator
 from services.queue import enqueue_generation_job
 
@@ -41,10 +41,10 @@ from db.repository import (
     create_map_snapshot,
     delete_map_edge,
     delete_map_node,
-    get_node_by_id,
+    get_node_by_id,  # noqa: F401
     get_or_create_chat_thread,
-    has_active_job,
-    has_active_node_job,
+    has_active_job,  # noqa: F401
+    has_active_node_job,  # noqa: F401
     insert_chat_message,
     insert_seed_asset,
     list_map_edges,
@@ -495,110 +495,33 @@ class MindMapBackendService:
         if not is_owner:
             raise HTTPException(404, "Map not found")
 
-        target_node = await get_node_by_id(self.pool, map_id, node_id)
-        if not target_node:
-            raise HTTPException(404, "Node not found on this map")
-
-        if await has_active_node_job(self.pool, map_id, node_id):
-            raise HTTPException(409, "Regeneration already in progress for this node.")
-        if await has_active_job(self.pool, map_id):
-            raise HTTPException(409, "Generation already in progress for this map.")
-
         # F3: Check queue availability BEFORE taking snapshot or writing DB records
         if not self.redis_pool:
             raise HTTPException(503, "Generation queue service is unavailable. Redis connection is required.")
-
-        resolved_instruction = (
-            instruction or ""
-        ).strip() or f"Refine and expand the mind map branch for node '{target_node['label']}'"
-
-        edges_rows = await list_map_edges(self.pool, map_id)
-        edges_data = [dict(e) for e in edges_rows]
-        nodes_rows = await list_map_nodes(self.pool, map_id)
-        nodes_map = {str(n["id"]): dict(n) for n in nodes_rows}
-
-        descendant_ids = get_node_descendant_ids(edges_data, node_id)
-        branch_node_ids = {str(node_id)} | {str(d) for d in descendant_ids}
-
-        branch_nodes = [nodes_map[nid] for nid in branch_node_ids if nid in nodes_map]
-        branch_edges = [
-            e
-            for e in edges_data
-            if str(e.get("source_node_id") or e.get("source")) in branch_node_ids
-            and str(e.get("target_node_id") or e.get("target")) in branch_node_ids
-        ]
-
-        # Multi-parent ancestor labels reverse BFS
-        ancestor_labels: list[str] = []
-        ancestor_queue = deque([str(node_id)])
-        visited_ancestors = {str(node_id)}
-        while ancestor_queue:
-            curr = ancestor_queue.popleft()
-            for e in edges_data:
-                tgt = str(e.get("target_node_id") or e.get("target"))
-                src = str(e.get("source_node_id") or e.get("source"))
-                if tgt == curr and src and src not in visited_ancestors:
-                    visited_ancestors.add(src)
-                    ancestor_queue.append(src)
-                    if src in nodes_map and nodes_map[src].get("label"):
-                        ancestor_labels.append(nodes_map[src]["label"])
-        ancestor_labels.reverse()
-
-        # All incoming parent edges
-        incoming_parent_edges = [
-            {
-                "source_node_id": str(e.get("source_node_id") or e.get("source")),
-                "target_node_id": str(e.get("target_node_id") or e.get("target")),
-                "label": e.get("label"),
-            }
-            for e in edges_data
-            if str(e.get("target_node_id") or e.get("target")) == str(node_id)
-        ]
-
-        branch_context = {
-            "target_node_id": str(node_id),
-            "target_node_label": target_node["label"],
-            "target_node_description": target_node.get("description"),
-            "descendant_ids": [str(d) for d in descendant_ids],
-            "nodes": branch_nodes,
-            "branch_nodes": branch_nodes,
-            "edges": branch_edges,
-            "branch_edges": branch_edges,
-            "ancestor_labels": ancestor_labels,
-            "parent_edges": incoming_parent_edges,
-            "parent_edge": incoming_parent_edges[0] if incoming_parent_edges else None,
-        }
 
         job_id = uuid4()
         callback_token = secrets.token_urlsafe(32)
         token_hash = hashlib.sha256(callback_token.encode("utf-8")).hexdigest()
 
-        summary_msg = f"Regenerate branch for node '{target_node['label']}': '{resolved_instruction}'"
-        snapshot_id: UUID
-        expected_map_version: int
-        raw_node_version = target_node.get("version")
-        expected_node_version: int = int(raw_node_version) if raw_node_version is not None else 1
-        async with transaction(self.pool) as conn:
-            expected_map_version = await lock_map_for_mutation(conn, map_id)
-            thread_id = await get_or_create_chat_thread(conn, map_id, user_id)
-            msg_id = await insert_chat_message(conn, thread_id, "user", summary_msg)
-            await create_generation_job(
-                conn,
-                map_id=map_id,
-                job_type=JobType.REGENERATE_NODE,
-                job_id=job_id,
-                target_node_id=node_id,
-                triggered_by_message_id=msg_id,
-                callback_token_hash=token_hash,
-            )
-            # U4/R8: Create safety snapshot atomically within the exact same transaction
-            snapshot_id = await create_map_snapshot(
-                conn,
-                map_id=map_id,
-                target_node_id=node_id,
-                trigger_job_id=job_id,
-                reason=f"Pre-regeneration snapshot for node '{target_node['label']}' ({node_id})",
-            )
+        from services.branch_regen import prepare_locked_branch_regeneration
+
+        prepared = await prepare_locked_branch_regeneration(
+            self.pool,
+            map_id=map_id,
+            node_id=node_id,
+            user_id=user_id,
+            job_id=job_id,
+            callback_token_hash=token_hash,
+            instruction_override=instruction,
+            use_comment_fallback=False,
+            ops=sys.modules[__name__],
+        )
+        resolved_instruction = prepared["instruction"]
+        ancestor_labels = prepared["ancestor_labels"]
+        branch_context = prepared["branch_context"]
+        expected_map_version = prepared["expected_map_version"]
+        expected_node_version = prepared["expected_node_version"]
+        snapshot_id = prepared["snapshot_id"]
 
         has_file_seed = await self.pool.fetchval(
             """
@@ -691,6 +614,18 @@ class MindMapBackendService:
         create_edges = body_dict.get("create_edges") or []
         update_edges = body_dict.get("update_edges") or []
         delete_edges = body_dict.get("delete_edges") or []
+
+        # Reject incomplete wholesale payloads and unversioned wholesale overwrites
+        if (nodes_list is None) != (edges_list is None):
+            raise HTTPException(
+                status_code=422,
+                detail="Wholesale graph synchronization requires both 'nodes' and 'edges'.",
+            )
+        if nodes_list is not None and edges_list is not None and exp_ver is None:
+            raise HTTPException(
+                status_code=422,
+                detail="expected_version is required for wholesale graph synchronization.",
+            )
 
         # F2 & F9: Validate edge endpoints BEFORE version bump
         if nodes_list is not None and edges_list is not None:
@@ -1000,7 +935,7 @@ class MindMapBackendService:
                 )
 
             # F4: In-transaction DAG / cycle / connectivity validation
-            if validate_graph:
+            if validate_graph or nodes_list is not None:
                 remaining_edge_rows = await conn.fetch("SELECT * FROM public.edges WHERE map_id = $1", map_id)
                 from maps.graph_validator import validate_graph_structure
 

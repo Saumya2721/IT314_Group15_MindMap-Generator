@@ -10,7 +10,7 @@ import hashlib
 import json
 import logging
 import secrets
-from collections import deque
+import sys
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
@@ -37,6 +37,7 @@ from maps.graph_validator import (
     check_edge_creates_cycle,
     find_root_node_id,
     get_node_descendant_ids,
+    get_removable_subtree_ids,
     validate_graph_structure,
 )
 from maps.schemas import (
@@ -56,7 +57,7 @@ from maps.schemas import (
     SnapshotResponse,
     ValidateGraphRequest,
 )
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from services.export_service import (
     ExportConversionError,
     build_full_graph_svg,
@@ -74,6 +75,7 @@ from uploads.service import (
 
 from db.connection import transaction
 from db.repository import (
+    ActiveJobAlreadyExists,
     OptimisticConcurrencyError,
     assert_map_owner,
     check_and_bump_map_version,
@@ -94,7 +96,7 @@ from db.repository import (
     get_node_comment,
     get_or_create_chat_thread,
     has_active_job,
-    has_active_node_job,
+    has_active_node_job,  # noqa: F401
     insert_chat_message,
     list_map_edges,
     list_map_nodes,
@@ -141,13 +143,22 @@ class UpdateMap(BaseModel):
     title: str | None = Field(None, min_length=1, max_length=255)
     description: str | None = Field(None, max_length=10000)
     is_public: bool | None = None
-    tags: list[str] | None = None
-    theme: str | None = None
     view_x: float | None = Field(None, description="Canvas horizontal viewport coordinate")
     view_y: float | None = Field(None, description="Canvas vertical viewport coordinate")
     view_zoom: float | None = Field(None, gt=0, description="Canvas zoom level for the persisted viewport")
     expected_version: int | None = None
     version: str | datetime | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_unsupported_metadata_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            unsupported = [k for k in ("tags", "theme") if k in data]
+            if unsupported:
+                raise ValueError(
+                    f"Unsupported map metadata field(s): {', '.join(unsupported)}. Use /export?theme= for export styling."
+                )
+        return data
 
 
 class RegenerateRequest(BaseModel):
@@ -250,16 +261,18 @@ async def list_maps(
                       COALESCE(nc.cnt, 0)::int AS node_count,
                       j.status AS latest_job_status,
                       j.progress_percent::int AS latest_job_progress,
-                      j.id AS latest_job_id
+                      j.id AS latest_job_id,
+                      j.job_type AS latest_job_type
                FROM public.mind_maps m
                LEFT JOIN LATERAL (
                    SELECT count(*)::int AS cnt FROM public.nodes n WHERE n.map_id = m.id
                ) nc ON true
                LEFT JOIN LATERAL (
-                   SELECT id, status, progress_percent
+                   SELECT id, status, progress_percent, job_type
                    FROM public.generation_jobs
                    WHERE map_id = m.id
-                   ORDER BY created_at DESC
+                     AND job_type IN ('generate', 'regenerate_full', 'regenerate_node')
+                   ORDER BY (status IN ('pending', 'running')) DESC, created_at DESC, id DESC
                    LIMIT 1
                ) j ON true
                WHERE m.user_id = $1
@@ -279,7 +292,22 @@ async def get_map(map_id: UUID, request: Request, uid: UUID = Depends(current_us
     if not is_owner:
         raise HTTPException(404, "Map not found")
     row = await pool.fetchrow(
-        "SELECT id, title, is_public, version, created_at, updated_at, view_x, view_y, view_zoom FROM public.mind_maps WHERE id = $1",
+        """SELECT m.id, m.title, m.is_public, m.version, m.created_at, m.updated_at,
+                  m.view_x, m.view_y, m.view_zoom,
+                  j.status AS latest_job_status,
+                  j.progress_percent::int AS latest_job_progress,
+                  j.id AS latest_job_id,
+                  j.job_type AS latest_job_type
+             FROM public.mind_maps m
+             LEFT JOIN LATERAL (
+                 SELECT id, status, progress_percent, job_type
+                 FROM public.generation_jobs
+                 WHERE map_id = m.id
+                   AND job_type IN ('generate', 'regenerate_full', 'regenerate_node')
+                 ORDER BY (status IN ('pending', 'running')) DESC, created_at DESC, id DESC
+                 LIMIT 1
+             ) j ON true
+            WHERE m.id = $1""",
         map_id,
     )
     if not row:
@@ -357,10 +385,6 @@ async def update_map(
     result = dict(row)
     if body.description is not None:
         result["description"] = body.description
-    if body.tags is not None:
-        result["tags"] = body.tags
-    if body.theme is not None:
-        result["theme"] = body.theme
     if row.get("updated_at"):
         val = row["updated_at"]
         if hasattr(val, "isoformat"):
@@ -512,17 +536,20 @@ async def generate(
         f"(Detail: {detail_level.value if detail_level else 'overview'}, "
         f"Purpose: {norm_purpose})"
     )
-    async with transaction(pool) as conn:
-        thread_id = await get_or_create_chat_thread(conn, map_id, uid)
-        msg_id = await insert_chat_message(conn, thread_id, "user", summary_msg)
-        await create_generation_job(
-            conn,
-            map_id=map_id,
-            job_type=JobType.GENERATE,
-            job_id=job_id,
-            triggered_by_message_id=msg_id,
-            callback_token_hash=token_hash,
-        )
+    try:
+        async with transaction(pool) as conn:
+            thread_id = await get_or_create_chat_thread(conn, map_id, uid)
+            msg_id = await insert_chat_message(conn, thread_id, "user", summary_msg)
+            await create_generation_job(
+                conn,
+                map_id=map_id,
+                job_type=JobType.GENERATE,
+                job_id=job_id,
+                triggered_by_message_id=msg_id,
+                callback_token_hash=token_hash,
+            )
+    except ActiveJobAlreadyExists:
+        raise HTTPException(409, "Generation already in progress for this map.")
 
     stored_keys: list[str] = []
     try:
@@ -660,29 +687,34 @@ async def regenerate(
 
     # Step 1: Create chat thread & user turn, then create the job record and safety snapshot in DB upfront
     summary_msg = f"Regenerate mind map with instruction: '{body.instruction.strip()}'"
-    async with transaction(pool) as conn:
-        expected_map_version = await lock_map_for_mutation(conn, map_id)
-        thread_id = await get_or_create_chat_thread(conn, map_id, uid)
-        msg_id = await insert_chat_message(conn, thread_id, "user", summary_msg)
-        await create_generation_job(
-            conn,
-            map_id=map_id,
-            job_type=JobType.REGENERATE_FULL,
-            job_id=job_id,
-            triggered_by_message_id=msg_id,
-            callback_token_hash=token_hash,
-        )
-        await conn.execute(
-            "UPDATE public.generation_jobs SET base_map_version = $2 WHERE id = $1",
-            job_id,
-            expected_map_version,
-        )
-        await create_map_snapshot(
-            conn,
-            map_id=map_id,
-            trigger_job_id=job_id,
-            reason=f"Pre-regeneration snapshot before full map regeneration ({job_id})",
-        )
+    try:
+        async with transaction(pool) as conn:
+            expected_map_version = await lock_map_for_mutation(conn, map_id)
+            if await has_active_job(conn, map_id):
+                raise HTTPException(409, "Generation already in progress for this map.")
+            thread_id = await get_or_create_chat_thread(conn, map_id, uid)
+            msg_id = await insert_chat_message(conn, thread_id, "user", summary_msg)
+            await create_generation_job(
+                conn,
+                map_id=map_id,
+                job_type=JobType.REGENERATE_FULL,
+                job_id=job_id,
+                triggered_by_message_id=msg_id,
+                callback_token_hash=token_hash,
+            )
+            await conn.execute(
+                "UPDATE public.generation_jobs SET base_map_version = $2 WHERE id = $1",
+                job_id,
+                expected_map_version,
+            )
+            await create_map_snapshot(
+                conn,
+                map_id=map_id,
+                trigger_job_id=job_id,
+                reason=f"Pre-regeneration snapshot before full map regeneration ({job_id})",
+            )
+    except ActiveJobAlreadyExists:
+        raise HTTPException(409, "Generation already in progress for this map.")
 
     try:
         has_file_val = await pool.fetchval(
@@ -770,130 +802,36 @@ async def regenerate_node(
     if not is_owner:
         raise HTTPException(404, "Map not found")
 
-    target_node = await get_node_by_id(pool, map_id, node_id)
-    if not target_node:
-        raise HTTPException(404, "Node not found on this map")
-
-    if await has_active_node_job(pool, map_id, node_id):
-        raise HTTPException(409, "Regeneration already in progress for this node.")
-    if await has_active_job(pool, map_id):
-        raise HTTPException(409, "Generation already in progress for this map.")
-
-    req_body = body or NodeRegenerateRequest()
-
-    # Resolve instruction
-    instruction: str | None = None
-    if req_body.instruction and req_body.instruction.strip():
-        instruction = req_body.instruction.strip()
-    elif req_body.comment_id:
-        comment = await get_node_comment(pool, map_id, req_body.comment_id)
-        if not comment or comment["node_id"] != node_id:
-            raise HTTPException(404, "Comment not found on this node")
-        instruction = comment["content"]
-    else:
-        # Fall back to latest comment on node, or target node label
-        comments = await list_node_comments(pool, map_id, node_id)
-        if comments:
-            instruction = comments[-1]["content"]
-        else:
-            instruction = f"Refine and expand the mind map branch for node '{target_node['label']}'"
-
     await limiter.check(uid, api="generation", redis=get_redis_pool(request))
 
     redis_pool = get_redis_pool(request)
     if not redis_pool:
         raise HTTPException(503, "Generation queue service is unavailable. Redis connection is required.")
 
-    # Compute branch context
-    edges_rows = await list_map_edges(pool, map_id)
-    edges_data = [dict(e) for e in edges_rows]
-    nodes_rows = await list_map_nodes(pool, map_id)
-    nodes_map = {str(n["id"]): dict(n) for n in nodes_rows}
-
-    descendant_ids = get_node_descendant_ids(edges_data, node_id)
-    branch_node_ids = {str(node_id)} | {str(d) for d in descendant_ids}
-
-    branch_nodes = [nodes_map[nid] for nid in branch_node_ids if nid in nodes_map]
-    branch_edges = [
-        e
-        for e in edges_data
-        if str(e.get("source_node_id") or e.get("source")) in branch_node_ids
-        and str(e.get("target_node_id") or e.get("target")) in branch_node_ids
-    ]
-
-    # Compute ancestor labels across all incoming parent paths in multi-parent DAG
-    ancestor_labels: list[str] = []
-    ancestor_queue = deque([str(node_id)])
-    visited_ancestors = {str(node_id)}
-    while ancestor_queue:
-        curr = ancestor_queue.popleft()
-        for e in edges_data:
-            tgt = str(e.get("target_node_id") or e.get("target"))
-            src = str(e.get("source_node_id") or e.get("source"))
-            if tgt == curr and src and src not in visited_ancestors:
-                visited_ancestors.add(src)
-                ancestor_queue.append(src)
-                if src in nodes_map and nodes_map[src].get("label"):
-                    ancestor_labels.append(nodes_map[src]["label"])
-    ancestor_labels.reverse()
-
-    incoming_parent_edges = [
-        {
-            "source_node_id": str(e.get("source_node_id") or e.get("source")),
-            "target_node_id": str(e.get("target_node_id") or e.get("target")),
-            "label": e.get("label"),
-        }
-        for e in edges_data
-        if str(e.get("target_node_id") or e.get("target")) == str(node_id)
-    ]
-    branch_context = {
-        "target_node_id": str(node_id),
-        "target_node_label": target_node["label"],
-        "target_node_description": target_node.get("description"),
-        "descendant_ids": [str(d) for d in descendant_ids],
-        "nodes": branch_nodes,
-        "branch_nodes": branch_nodes,
-        "edges": branch_edges,
-        "branch_edges": branch_edges,
-        "ancestor_labels": ancestor_labels,
-        "parent_edges": incoming_parent_edges,
-        "parent_edge": incoming_parent_edges[0] if incoming_parent_edges else None,
-    }
-
+    req_body = body or NodeRegenerateRequest()
     job_id = uuid4()
     callback_token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(callback_token.encode("utf-8")).hexdigest()
 
-    summary_msg = f"Regenerate branch for node '{target_node['label']}': '{instruction}'"
-    expected_map_version: int
-    raw_node_version = target_node.get("version")
-    expected_node_version: int = int(raw_node_version) if raw_node_version is not None else 1
-    async with transaction(pool) as conn:
-        expected_map_version = await lock_map_for_mutation(conn, map_id)
-        thread_id = await get_or_create_chat_thread(conn, map_id, uid)
-        msg_id = await insert_chat_message(conn, thread_id, "user", summary_msg)
-        await create_generation_job(
-            conn,
-            map_id=map_id,
-            job_type=JobType.REGENERATE_NODE,
-            job_id=job_id,
-            target_node_id=node_id,
-            triggered_by_message_id=msg_id,
-            callback_token_hash=token_hash,
-        )
-        await conn.execute(
-            "UPDATE public.generation_jobs SET base_map_version = $2 WHERE id = $1",
-            job_id,
-            expected_map_version,
-        )
-        # Take pre-regeneration safety snapshot inside the transaction
-        snapshot_id = await create_map_snapshot(
-            conn,
-            map_id=map_id,
-            target_node_id=node_id,
-            trigger_job_id=job_id,
-            reason=f"Pre-regeneration snapshot for node '{target_node['label']}' ({node_id})",
-        )
+    from services.branch_regen import prepare_locked_branch_regeneration
+
+    prepared = await prepare_locked_branch_regeneration(
+        pool,
+        map_id=map_id,
+        node_id=node_id,
+        user_id=uid,
+        job_id=job_id,
+        callback_token_hash=token_hash,
+        instruction_override=req_body.instruction,
+        comment_id=req_body.comment_id,
+        ops=sys.modules[__name__],
+    )
+    instruction = prepared["instruction"]
+    ancestor_labels = prepared["ancestor_labels"]
+    branch_context = prepared["branch_context"]
+    expected_map_version = prepared["expected_map_version"]
+    expected_node_version = prepared["expected_node_version"]
+    snapshot_id = prepared["snapshot_id"]
 
     try:
         has_file_val = await pool.fetchval(
@@ -1063,7 +1001,6 @@ async def cancel_job(
             raise HTTPException(404, "Job not found")
 
         current_status = str(job_row.get("status") or "")
-        job_type = str(job_row.get("job_type") or "")
         if current_status in ("completed", "failed", "rejected"):
             return {
                 "job_id": str(job_id),
@@ -1111,28 +1048,11 @@ async def cancel_job(
         except Exception as exc:
             logger.warning("Best-effort ARQ abort failed for job %s: %s", job_id, exc)
 
+    # Safe launch policy (#7/#8): retain empty drafts and their uploaded files on Cancel
+    # until a durable, lock-ordered outbox cleaner is in place. DashboardPage already hides
+    # empty drafts without an active job, so retained drafts remain invisible to users and
+    # cannot lose storage files due to concurrent edits or partial delete retries.
     deleted_draft = False
-    if body and body.delete_empty_draft and job_type == "generate":
-        node_count = int(await pool.fetchval("SELECT count(*) FROM public.nodes WHERE map_id = $1", map_id) or 0)
-        if node_count == 0:
-            await delete_map_storage_files(user_id=uid, map_id=map_id, pool=pool)
-            async with transaction(pool) as conn:
-                await lock_map_for_mutation(conn, map_id)
-                count_in_tx = int(
-                    await conn.fetchval("SELECT count(*) FROM public.nodes WHERE map_id = $1", map_id) or 0
-                )
-                if count_in_tx == 0:
-                    await conn.execute(
-                        """
-                        INSERT INTO public.pending_vector_cleanups (map_id, user_id)
-                        VALUES ($1, $2)
-                        ON CONFLICT (map_id) DO NOTHING
-                        """,
-                        map_id,
-                        uid,
-                    )
-                    await conn.execute("DELETE FROM public.mind_maps WHERE id = $1", map_id)
-                    deleted_draft = True
 
     return {
         "job_id": str(job_id),
@@ -1175,15 +1095,20 @@ async def create_node_route(
         parent_id = body.parent_node_id
 
         # M6 & DR-02: Prevent creating a disconnected second root when nodes already exist
-        if existing_nodes and not parent_id:
-            from maps.graph_validator import find_root_node_id
+        if existing_nodes and (body.node_type or "").strip().lower() == "root":
+            raise HTTPException(400, "A mind map can only have one central root concept.")
 
+        if existing_nodes and not parent_id:
             edges_rows = await list_map_edges(conn, map_id)
             edges_data = [dict(e) for e in edges_rows]
             nodes_data = [dict(n) for n in existing_nodes]
             root_id = find_root_node_id(nodes_data, edges_data)
-            # U5/R5: Guard against IndexError if existing_nodes is empty
-            parent_id = root_id if root_id else (UUID(str(existing_nodes[0]["id"])) if existing_nodes else None)
+            if root_id is None:
+                raise HTTPException(
+                    422,
+                    "Cannot auto-parent node because map root is ambiguous; specify parent_node_id.",
+                )
+            parent_id = root_id
 
         if parent_id:
             parent_node = await get_node_by_id(conn, map_id, parent_id)
@@ -1280,6 +1205,34 @@ async def update_node_route(
 
     async with transaction(pool) as conn:
         await lock_map_for_mutation(conn, map_id)
+        if "node_type" in updates:
+            target_type = str(updates.get("node_type") or "").strip().lower()
+            existing_curr = await get_node_by_id(conn, map_id, node_id)
+            if not existing_curr:
+                raise HTTPException(404, "Node not found on this map")
+            curr_nodes = [dict(n) for n in await list_map_nodes(conn, map_id)]
+            curr_edges = [dict(e) for e in await list_map_edges(conn, map_id)]
+            if target_type == "root":
+                other_roots = [
+                    n
+                    for n in curr_nodes
+                    if str(n.get("id")) != str(node_id) and str(n.get("node_type") or "").strip().lower() == "root"
+                ]
+                structural_root_id = find_root_node_id(curr_nodes, curr_edges) if curr_nodes else node_id
+                if other_roots or (curr_nodes and structural_root_id != node_id):
+                    raise HTTPException(
+                        400,
+                        "Cannot designate a non-root node as 'root' when another central root exists.",
+                    )
+            elif (
+                len(curr_nodes) > 1
+                and (
+                    str(existing_curr.get("node_type") or "").strip().lower() == "root"
+                    or find_root_node_id(curr_nodes, curr_edges) == node_id
+                )
+                and target_type != "root"
+            ):
+                raise HTTPException(400, "Cannot remove root designation from the central root node.")
         updated = await update_map_node(conn, map_id, node_id, updates)
         if not updated:
             raise HTTPException(404, "Node not found on this map")
@@ -1303,17 +1256,20 @@ async def delete_node_route(
     if not is_owner:
         raise HTTPException(404, "Map not found")
 
-    from maps.graph_validator import get_removable_subtree_ids
-
     async with transaction(pool) as conn:
         await lock_map_for_mutation(conn, map_id)
         existing = await get_node_by_id(conn, map_id, node_id)
         if not existing:
             raise HTTPException(404, "Node not found on this map")
-        if existing.get("node_type") == "root":
-            raise HTTPException(400, "Cannot delete the central root node of the mind map.")
 
         edges = await list_map_edges(conn, map_id)
+        all_nodes = await list_map_nodes(conn, map_id)
+        nodes_data = [dict(n) for n in all_nodes]
+        edges_data = [dict(e) for e in edges]
+        is_structural_root = len(nodes_data) > 1 and find_root_node_id(nodes_data, edges_data) == node_id
+        if str(existing.get("node_type") or "").strip().lower() == "root" or is_structural_root:
+            raise HTTPException(400, "Cannot delete the central root node of the mind map.")
+
         child_edges = [e for e in edges if e["source_node_id"] == node_id]
 
         if child_edges and not cascade:
@@ -1493,6 +1449,21 @@ async def update_edge_route(
         updated = await update_map_edge(conn, map_id, edge_id, updates)
         if not updated:
             raise HTTPException(404, "Edge not found on this map")
+        if is_endpoint_update:
+            nodes_rows = await list_map_nodes(conn, map_id)
+            edges_rows = await list_map_edges(conn, map_id)
+            val_errors = validate_graph_structure(
+                [dict(n) for n in nodes_rows], [dict(e) for e in edges_rows], map_id=map_id
+            )
+            if val_errors:
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "error": "GraphValidationError",
+                        "message": "Edge update failed graph topology validation.",
+                        "errors": val_errors,
+                    },
+                )
         new_version = await check_and_bump_map_version(conn, map_id)
 
     res = dict(updated)
@@ -1519,6 +1490,22 @@ async def delete_edge_route(
     async with transaction(pool) as conn:
         await lock_map_for_mutation(conn, map_id)
         await delete_map_edge(conn, map_id, edge_id)
+        nodes_rows = await list_map_nodes(conn, map_id)
+        edges_rows = await list_map_edges(conn, map_id)
+        val_errors = validate_graph_structure(
+            [dict(n) for n in nodes_rows],
+            [dict(e) for e in edges_rows],
+            map_id=map_id,
+        )
+        if val_errors:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": "GraphValidationError",
+                    "message": "Deleting this edge would disconnect concepts from the mind map.",
+                    "errors": val_errors,
+                },
+            )
         new_version = await check_and_bump_map_version(conn, map_id)
 
     return {"message": "Edge deleted successfully", "id": str(edge_id), "map_version": new_version}
@@ -1762,17 +1749,20 @@ async def batch_update_graph(
             )
         edges_rows = await list_map_edges(conn, map_id)
 
-        if body.validate_graph:
-            val_errors = validate_graph_structure(nodes_rows, edges_rows, map_id=map_id)
-            if val_errors:
-                raise HTTPException(
-                    status_code=422,
-                    detail={
-                        "error": "GraphValidationError",
-                        "message": "Graph topology validation failed after applying batch updates.",
-                        "errors": val_errors,
-                    },
-                )
+        val_errors = validate_graph_structure(
+            [dict(n) for n in nodes_rows],
+            [dict(e) for e in edges_rows],
+            map_id=map_id,
+        )
+        if val_errors:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": "GraphValidationError",
+                    "message": "Graph topology validation failed after applying batch updates.",
+                    "errors": val_errors,
+                },
+            )
 
     return {
         "status": "success",
