@@ -22,8 +22,8 @@
 -- Unchanged from v2: every other table, column, CHECK constraint,
 -- index, the pgvector/HNSW setup and all same-map integrity triggers.
 --
--- Run this whole file once in the Supabase SQL Editor of a fresh
--- project (it runs as the "postgres" role).
+-- Run migrations in supabase/migrations/ (`supabase db push` / `supabase db reset`)
+-- for live deployments; this file mirrors the consolidated reference schema.
 -- =====================================================================
 
 -- On Supabase, extensions live in the "extensions" schema.
@@ -147,6 +147,7 @@ CREATE TABLE public.mind_maps (
 );
 
 CREATE INDEX idx_mind_maps_user_id_created ON public.mind_maps (user_id, created_at DESC);
+CREATE INDEX idx_mind_maps_user_id_updated ON public.mind_maps (user_id, updated_at DESC);
 
 -- Trigram indexes for case-insensitive dashboard search (S2-FE5 / US-08)
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
@@ -268,7 +269,7 @@ CREATE TABLE public.generation_jobs (
                       CHECK (job_type IN ('generate', 'regenerate_full', 'regenerate_node', 'chat_turn')),
     target_node_id    UUID,   -- FK to nodes(id) added below, after nodes exists
 
-    status            VARCHAR(20) NOT NULL DEFAULT 'pending'
+    status            TEXT NOT NULL DEFAULT 'pending'
                       CHECK (status IN ('pending', 'running', 'completed', 'failed', 'rejected')),
     progress_percent  INT NOT NULL DEFAULT 0 CHECK (progress_percent BETWEEN 0 AND 100),
     error_message     TEXT,
@@ -321,9 +322,10 @@ CREATE TABLE public.generation_jobs (
     )
 );
 
-CREATE INDEX idx_generation_jobs_map_id          ON public.generation_jobs (map_id);
-CREATE INDEX idx_generation_jobs_status_created  ON public.generation_jobs (status, created_at);
-CREATE INDEX idx_generation_jobs_target_node_id  ON public.generation_jobs (target_node_id);
+CREATE INDEX idx_generation_jobs_map_id_created         ON public.generation_jobs (map_id, created_at DESC);
+CREATE INDEX idx_generation_jobs_status_created         ON public.generation_jobs (status, created_at);
+CREATE INDEX idx_generation_jobs_target_node_id         ON public.generation_jobs (target_node_id);
+CREATE INDEX idx_generation_jobs_triggered_by_message_id ON public.generation_jobs (triggered_by_message_id);
 
 -- At most one active full-map generation/regeneration per map at a time;
 -- node-level regens may run concurrently for different nodes.
@@ -887,9 +889,13 @@ GRANT UPDATE (source_node_id, target_node_id, label, edge_data)
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.node_comments TO authenticated;
 
-GRANT SELECT ON public.chat_threads, public.chat_messages, public.generation_jobs,
+GRANT SELECT ON public.chat_threads, public.chat_messages,
                 public.seed_assets, public.embeddings, public.agent_memories
     TO authenticated;
+GRANT SELECT (
+    id, map_id, triggered_by_message_id, job_type, target_node_id, status,
+    progress_percent, error_message, created_at, started_at, completed_at
+) ON public.generation_jobs TO authenticated;
 
 -- service_role (server-side only, bypasses RLS) keeps full access.
 GRANT ALL ON
@@ -906,9 +912,25 @@ TO service_role;
 -- Uploads are done by the FastAPI backend (it must parse the file anyway,
 -- DR-02); users may only READ files inside their own <user_id>/ folder.
 -- =====================================================================
-INSERT INTO storage.buckets (id, name, public)
-VALUES ('seed-assets', 'seed-assets', FALSE)
-ON CONFLICT (id) DO NOTHING;
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES (
+    'seed-assets',
+    'seed-assets',
+    FALSE,
+    26214400,
+    ARRAY[
+        'application/pdf',
+        'image/png',
+        'image/jpeg',
+        'image/webp',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+    ]
+)
+ON CONFLICT (id) DO UPDATE
+    SET public             = FALSE,
+        file_size_limit    = EXCLUDED.file_size_limit,
+        allowed_mime_types = EXCLUDED.allowed_mime_types;
 
 CREATE POLICY seed_assets_storage_select_own ON storage.objects
     FOR SELECT TO authenticated
@@ -916,6 +938,11 @@ CREATE POLICY seed_assets_storage_select_own ON storage.objects
         bucket_id = 'seed-assets'
         AND (storage.foldername(name))[1] = (SELECT auth.uid())::text
     );
+
+CREATE POLICY seed_storage_active_account ON storage.objects
+    AS RESTRICTIVE FOR ALL TO authenticated
+    USING (bucket_id <> 'seed-assets' OR (SELECT private.is_active_account()))
+    WITH CHECK (bucket_id <> 'seed-assets' OR (SELECT private.is_active_account()));
 
 -- =====================================================================
 -- 15. LANGGRAPH CHECKPOINTER SCHEMA
@@ -1052,6 +1079,37 @@ CREATE POLICY agent_memories_active_account ON public.agent_memories
     USING ((SELECT private.is_active_account()))
     WITH CHECK ((SELECT private.is_active_account()));
 
+DO $$
+DECLARE
+    tbl text;
+    pol text;
+BEGIN
+    FOREACH tbl IN ARRAY ARRAY[
+        'profiles',
+        'mind_maps',
+        'nodes',
+        'edges',
+        'chat_threads',
+        'chat_messages',
+        'generation_jobs',
+        'seed_assets',
+        'embeddings',
+        'map_snapshots',
+        'node_comments'
+    ]
+    LOOP
+        pol := tbl || '_active_account';
+        EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', pol, tbl);
+        EXECUTE format(
+            'CREATE POLICY %I ON public.%I AS RESTRICTIVE FOR ALL TO authenticated '
+            'USING ((SELECT private.is_active_account())) '
+            'WITH CHECK ((SELECT private.is_active_account()))',
+            pol,
+            tbl
+        );
+    END LOOP;
+END $$;
+
 -- 15.2 Admin Audit Log
 CREATE TABLE public.admin_audit_log (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -1101,6 +1159,77 @@ CREATE TABLE public.account_deletion_requests (
 ALTER TABLE public.account_deletion_requests ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.account_deletion_requests FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, UPDATE ON public.account_deletion_requests TO service_role;
+
+-- 15.4a Durable Pending Vector Cleanup Queue
+CREATE TABLE public.pending_vector_cleanups (
+    map_id      uuid PRIMARY KEY,
+    user_id     uuid NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_pending_vector_cleanups_user_id
+    ON public.pending_vector_cleanups (user_id);
+ALTER TABLE public.pending_vector_cleanups ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.pending_vector_cleanups FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, DELETE ON public.pending_vector_cleanups TO service_role;
+
+-- 15.4b Full-text + fuzzy RPC map search
+CREATE OR REPLACE FUNCTION public.search_maps(
+    p_user_id uuid,
+    p_query text,
+    p_limit integer DEFAULT 20
+)
+RETURNS TABLE (
+    id uuid,
+    title varchar(255),
+    description text,
+    snippet text,
+    relevance real
+)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $fn$
+    WITH query_input AS (
+        SELECT btrim(coalesce(p_query, '')) AS term,
+               websearch_to_tsquery('english'::regconfig, btrim(coalesce(p_query, ''))) AS tsq
+    ), matches AS (
+        SELECT m.id, m.title, m.description, m.updated_at, q.term, q.tsq,
+               to_tsvector('english'::regconfig,
+                   coalesce(m.title, '') || ' ' || coalesce(m.description, '')) AS map_vec,
+               EXISTS (
+                   SELECT 1 FROM public.nodes n
+                   WHERE n.map_id = m.id
+                     AND (
+                       to_tsvector('english'::regconfig, coalesce(n.label,'')) @@ q.tsq
+                       OR strpos(lower(n.label), lower(q.term)) > 0
+                     )
+               ) AS node_match
+        FROM public.mind_maps m CROSS JOIN query_input q
+        WHERE m.user_id = p_user_id
+          AND q.term <> ''
+    )
+    SELECT m.id, m.title, m.description,
+           CASE
+             WHEN m.map_vec @@ m.tsq THEN
+               ts_headline('english'::regconfig,
+                   coalesce(m.description, m.title)::text,
+                   m.tsq, 'StartSel=[[, StopSel=]], MaxWords=22, MinWords=5')
+             ELSE left(coalesce(m.description, m.title)::text, 180)
+           END AS snippet,
+           (ts_rank(m.map_vec, m.tsq) + CASE WHEN m.node_match THEN 0.1 ELSE 0 END)::real AS relevance
+    FROM matches m
+    WHERE (m.map_vec @@ m.tsq OR m.node_match OR
+           strpos(lower(m.title), lower(m.term)) > 0 OR
+           strpos(lower(coalesce(m.description, '')), lower(m.term)) > 0)
+      AND auth.uid() = p_user_id
+      AND NOT (SELECT private.is_admin())
+      AND (SELECT private.is_active_account())
+    ORDER BY relevance DESC, m.updated_at DESC, m.id
+    LIMIT least(greatest(coalesce(p_limit, 20), 1), 100);
+$fn$;
+REVOKE ALL ON FUNCTION public.search_maps(uuid, text, integer) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.search_maps(uuid, text, integer) TO authenticated;
 
 -- 15.5 GDPR Agent Memories Export View
 CREATE VIEW public.agent_memories_gdpr_export

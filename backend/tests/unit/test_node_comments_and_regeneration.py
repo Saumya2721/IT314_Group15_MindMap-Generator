@@ -460,10 +460,21 @@ def test_node_regeneration_active_job_conflict(auth_client):
     node_id = uuid4()
 
     mock_pool = MagicMock()
-    # is_owner -> True
-    mock_pool.fetchval = AsyncMock(side_effect=[True, True])  # is_owner, then has_active_node_job -> True
-    mock_pool.fetchrow = AsyncMock(return_value={"id": node_id, "map_id": map_id, "label": "Target Node"})
+    mock_conn = MagicMock()
+    mock_pool.acquire.return_value.__aenter__.return_value = mock_conn
+    mock_conn.transaction.return_value.__aenter__.return_value = mock_conn
+
+    mock_pool.fetchval = AsyncMock(return_value=True)
+    mock_conn.fetchrow = AsyncMock(
+        side_effect=lambda q, *a: (
+            {"id": node_id, "map_id": map_id, "label": "Target Node"} if "public.nodes" in q else {"version": 1}
+        )
+    )
+    mock_conn.fetchval = AsyncMock(
+        side_effect=lambda q, *a: True if "generation_jobs" in q else (1 if "mind_maps" in q else None)
+    )
     app.state.pool = mock_pool
+    app.state.redis_pool = MagicMock()
 
     resp = client.post(
         f"/api/maps/{map_id}/nodes/{node_id}/regenerate",
@@ -546,14 +557,27 @@ def test_node_regeneration_resolves_instruction_from_comment(auth_client):
     }
 
     async def mock_conn_fetchrow(query, *args):
+        if "public.nodes" in query:
+            return target_node
+        if "public.node_comments" in query:
+            return comment_row
         if "generation_jobs" in query:
             return job_row
+        if "public.mind_maps" in query:
+            return {"version": 1}
         return {"id": uuid4()}
+
+    async def mock_conn_fetchval(query, *args):
+        if "FROM public.mind_maps" in query:
+            return 1
+        if "generation_jobs" in query:
+            return None
+        return uuid4()
 
     mock_conn.transaction.return_value.__aenter__.return_value = mock_conn
     mock_conn.fetchrow = AsyncMock(side_effect=mock_conn_fetchrow)
-    mock_conn.fetchval = AsyncMock(return_value=uuid4())
-    mock_conn.fetch = AsyncMock(return_value=[])
+    mock_conn.fetchval = AsyncMock(side_effect=mock_conn_fetchval)
+    mock_conn.fetch = AsyncMock(return_value=[target_node])
     mock_conn.execute = AsyncMock()
 
     resp = client.post(

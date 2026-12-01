@@ -9,18 +9,20 @@ and reports results to the backend over authenticated HTTP callbacks.
 ```
 supabase/
 ├── config.toml          Local Supabase CLI config (no secrets; env() references only)
-├── migrations/          Applied in filename order by `supabase db reset` / `supabase db push`
-│   ├── 20260930000000_init_schema.sql                 v3 schema (users, maps, chat, jobs, seeds, nodes, edges, embeddings, RLS)
-│   ├── 20260930000100_storage_seed_assets.sql         private "seed-assets" bucket
-│   ├── 20261014000000_upgrade_profiles_rls.sql        users -> profiles, narrow RLS + column grants
-│   ├── 20261014000100_align_backend_db_contract.sql   callback_token_hash, pinecone_vector_id
-│   ├── 20261015000000_sync_with_backend_contract.sql  alignment with the backend contract
-│   ├── 20261120000000_s3_db1_admin_schema.sql         Sprint 3: profiles.role ('user'|'admin'), admin_audit_log
-│   ├── 20261120000100_s3_db2_agent_memories.sql       Sprint 3: agent_memories table, RLS, cascade delete
-│   ├── 20261121000000_s3_db3_admin_analytics_views.sql Sprint 3: aggregate-only admin views (no content access)
-│   ├── 20261122000000_s3_db3_seed_asset_types.sql     Sprint 3: widen asset_type to include docx, pptx, url
-│   ├── 20261122000100_s3_be8_pipeline_config.sql      Sprint 3: pipeline_runtime_config table
-│   ├── 20261123000000_runtime_contract_repairs.sql    Sprint 3: runtime contract repairs & OCC version checks
+├── migrations/          24 sequential migrations applied in filename order by `supabase db reset` / `supabase db push`
+│   ├── 20260930000000_init_schema.sql                       v3 schema (users, maps, chat, jobs, seeds, nodes, edges, embeddings, RLS)
+│   ├── 20260930000100_storage_seed_assets.sql               private "seed-assets" bucket
+│   ├── 20261014000000_upgrade_profiles_rls.sql              users -> profiles, narrow RLS + column grants
+│   ├── 20261014000100_align_backend_db_contract.sql         callback_token_hash, pinecone_vector_id
+│   ├── 20261015000000_sync_with_backend_contract.sql        alignment with backend contract (TEXT job status, 25 MB bucket, indexes)
+│   ├── 20261016000000_add_chat_proposed_action.sql          chat_messages proposed_action support
+│   ├── 20261107000000 .. 20261114000500 (S2 migrations)     versions, comments, chat_turn jobs, trgm search, snapshots, search_maps RPC
+│   ├── 20261120000000_s3_db1_admin_schema.sql               Sprint 3: profiles.role ('user'|'admin'), admin_audit_log
+│   ├── 20261120000100_s3_db2_agent_memories.sql             Sprint 3: agent_memories table, RLS, cascade delete
+│   ├── 20261121000000_s3_db3_admin_analytics_views.sql      Sprint 3: aggregate-only admin views (no content access)
+│   ├── 20261122000000_s3_db3_seed_asset_types.sql           Sprint 3: widen asset_type to include docx, pptx, url
+│   ├── 20261122000100_s3_be8_pipeline_config.sql            Sprint 3: pipeline_runtime_config table
+│   ├── 20261123000000_runtime_contract_repairs.sql          Sprint 3: runtime contract repairs & OCC version checks
 │   └── 20261130000000_s3_audit_part1_integrity_and_rls.sql  Part 1 audit: active-account RLS, pending_vector_cleanups, seed-assets MIME types
 ├── manual/
 │   └── drop_legacy_pgvector_column.sql   OPTIONAL, DESTRUCTIVE, never run by the CLI
@@ -28,7 +30,7 @@ supabase/
 │   ├── 01_schema_integrity.test.sql
 │   ├── 02_row_level_security.test.sql
 │   ├── 03_backend_contract.test.sql      replays the backend's real SQL statements
-│   ├── ...                               (04-13: Sprint 2/3 feature, admin, memory, repairs tests)
+│   ├── 04 .. 13                         Sprint 2/3 feature, search_maps, admin, memory, repairs tests
 │   └── 14_part1_integrity_and_rls.test.sql  active-account RLS, search_maps, vector queue, DOCX/PPTX bucket MIMEs
 └── seed.sql             Local seed (intentionally empty)
 ```
@@ -148,12 +150,14 @@ For local CLI Google sign-in only: `SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID` and
 * Storage bucket, RLS, policies and grants are all created by the migrations. No manual steps.
 * Realtime is not required: the frontend polls `GET /api/maps/{id}/jobs/{job_id}`.
 
-## Issues outside `supabase/` (not changed here)
+## Issues outside `supabase/` (tracking status)
 
-These need small code changes in `backend/` or `llm/`. The database is deliberately left strict.
+All five original cross-repo schema/backend/LLM alignment notes have now been resolved:
 
-1. **`backend/db/schema.sql` is out of date** and is still referenced as a setup script in the top-level `README.md`. It declares `generation_jobs.status VARCHAR(20)`, which reproduces the `report_fail` bug above. It also lacks the 25 MB bucket limit and the new indexes. *Minimum change:* point the README at `supabase db push`, and change `status VARCHAR(20)` to `status TEXT` in `schema.sql` (or regenerate it from the migrations).
-2. **Duplicate edges from the LLM.** `llm/validation/schema.py` does not reject two identical edges (same source, target and label), but the database does (`uq_edges_source_target_label`). Such a result makes `/internal/jobs/{id}/complete` fail with 500 and leaves the job `running`. *Minimum change:* de-duplicate edges in `resolve_to_records()`, or before `persist_generated_graph()` in `routes/internal.py`.
-3. **`node_type` length.** `nodes.node_type` is `varchar(50)`, but `NodeDraft.node_type` / `_DraftNode.node_type` are unbounded strings. *Minimum change:* add `max_length=50` to `_DraftNode.node_type`.
-4. **Storage files are not removed when a map is deleted.** `DELETE /api/maps/{id}` cascades all rows, but the files under `seed-assets/<user_id>/<map_id>/` remain. Storage objects should be removed through the Storage API, not SQL. *Minimum change:* in `delete_map`, list and `admin.storage.from_("seed-assets").remove(...)` that prefix.
-5. **Minor:** `get_or_create_chat_thread()` can race on the first request for a map (unique `chat_threads.map_id`). `INSERT ... ON CONFLICT (map_id) DO NOTHING` plus a re-select would make it idempotent.
+1. **`backend/db/schema.sql` parity (Resolved):** Updated `generation_jobs.status` from `VARCHAR(20)` to `TEXT` and synced missing indexes, column grants, `seed-assets` 25 MB / DOCX+PPTX bucket settings, `pending_vector_cleanups`, `_active_account` restrictive policies, and `search_maps`. (`supabase db push` / `supabase db reset` remains canonical for deployments.)
+2. **Duplicate edges from the LLM (Resolved):** Added `_resolve_unique_edges` in `llm/mindmap_llm/validation/schema.py` (used by both `resolve_to_records` and `resolve_branch_to_records`) to deduplicate `(source_node_id, target_node_id, label)` triples before Postgres `uq_edges_source_target_label`, alongside retained-edge deduplication in `backend/db/repository.py::replace_node_branch`.
+3. **`node_type` length bound in LLM draft schema (Resolved):** Added `min_length=1, max_length=50` on `_DraftNode.node_type` in `llm/mindmap_llm/validation/schema.py` to match `nodes.node_type VARCHAR(50)`.
+4. **Storage files cleanup on map deletion (Resolved):** Implemented via `delete_map_storage_files` in `backend/app/uploads/service.py` (recursive pagination + `502` abort if storage deletion fails before deleting the DB row).
+5. **`get_or_create_chat_thread()` creation race (Resolved):** Implemented in `backend/db/repository.py` with `INSERT ... ON CONFLICT (map_id) DO NOTHING RETURNING id` and fallback re-select.
+
+For remaining post-deployment backlog items, see [docs/pending-and-deferred-issues.md](../docs/pending-and-deferred-issues.md).
