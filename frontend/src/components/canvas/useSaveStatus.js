@@ -26,6 +26,8 @@ export function useSaveStatus(saveFn, { debounceMs = SAVE_AUTOSAVE_DEBOUNCE_MS }
   const statusRef = useRef(status)
   statusRef.current = status
   const pendingTimerRef = useRef(null)
+  const activeSavePromiseRef = useRef(null)
+  const rerunRequestedRef = useRef(false)
   const saveFnRef = useRef(saveFn)
 
   useEffect(() => {
@@ -39,19 +41,48 @@ export function useSaveStatus(saveFn, { debounceMs = SAVE_AUTOSAVE_DEBOUNCE_MS }
     }
   }, [])
 
-  const runSave = useCallback(async () => {
+  const runSave = useCallback(() => {
     clearPendingTimer()
-    setStatus(SAVE_STATUS.SAVING)
-    try {
-      const result = await saveFnRef.current()
-      setStatus(SAVE_STATUS.SAVED)
-      setError(null)
-      return { ok: true, result }
-    } catch (err) {
-      setStatus(SAVE_STATUS.ERROR)
-      setError(err)
-      return { ok: false, err }
+
+    if (activeSavePromiseRef.current) {
+      // Queue one follow-up pass on the shared promise so callers (Save/Retry/Back)
+      // await both the in-flight request and the latest edits with its updated version.
+      rerunRequestedRef.current = true
+      statusRef.current = SAVE_STATUS.SAVING
+      setStatus(SAVE_STATUS.SAVING)
+      return activeSavePromiseRef.current
     }
+
+    const executeLoop = async () => {
+      let lastResult
+      statusRef.current = SAVE_STATUS.SAVING
+      setStatus(SAVE_STATUS.SAVING)
+
+      try {
+        do {
+          rerunRequestedRef.current = false
+          const result = await saveFnRef.current()
+          lastResult = { ok: true, result }
+        } while (rerunRequestedRef.current)
+
+        statusRef.current = SAVE_STATUS.SAVED
+        setStatus(SAVE_STATUS.SAVED)
+        setError(null)
+        return lastResult
+      } catch (err) {
+        rerunRequestedRef.current = false
+        statusRef.current = SAVE_STATUS.ERROR
+        setStatus(SAVE_STATUS.ERROR)
+        setError(err)
+        return { ok: false, err }
+      } finally {
+        activeSavePromiseRef.current = null
+      }
+    }
+
+    const promise = executeLoop()
+    activeSavePromiseRef.current = promise
+    return promise
   }, [clearPendingTimer])
 
   const scheduleSave = useCallback(() => {
@@ -67,6 +98,8 @@ export function useSaveStatus(saveFn, { debounceMs = SAVE_AUTOSAVE_DEBOUNCE_MS }
   const hasPendingSave = useCallback(
     () =>
       pendingTimerRef.current !== null ||
+      activeSavePromiseRef.current !== null ||
+      rerunRequestedRef.current ||
       statusRef.current === SAVE_STATUS.SAVING ||
       statusRef.current === SAVE_STATUS.ERROR,
     [],

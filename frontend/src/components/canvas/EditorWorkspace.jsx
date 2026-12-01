@@ -11,7 +11,12 @@ import { ExportModal } from './ExportModal'
 import { ResearchDegradedBanner } from './ResearchDegradedBanner'
 import { exportMindMap } from '../../services/exportService'
 import { mindMapService } from '../../services/mindMapService'
-import { getDescendantNodeIds, validateConnection } from '../../utils/connectionGuards'
+import {
+  findStructuralRootNode,
+  getDescendantNodeIds,
+  isRootNode,
+  validateConnection,
+} from '../../utils/connectionGuards'
 import { useCanvasState, generateUUID } from './useCanvasState'
 import { useCommentsChat } from './useCommentsChat'
 import { useExportHistory } from './useExportHistory'
@@ -179,6 +184,7 @@ export function EditorWorkspace({
   latestGraphRef.current = { nodes: canvas.nodes, edges: canvas.edges }
   const lastSaveSucceededRef = useRef(true)
   const saveToastSetRef = useRef(false)
+  const backRequestSeqRef = useRef(0)
 
   const persistCurrentState = useCallback(async () => {
     if (!mapId) return
@@ -652,7 +658,7 @@ export function EditorWorkspace({
     const targetNode = canvas.nodes.find((n) => String(n.id) === String(nodeId))
     if (!targetNode) return
 
-    if (targetNode.node_type === 'root') {
+    if (isRootNode(targetNode, canvas.nodes, canvas.edges)) {
       displayToast('The central root concept cannot be deleted.')
       return
     }
@@ -689,7 +695,7 @@ export function EditorWorkspace({
   // Add sibling concept
   const handleAddSibling = (refId) => {
     const refNode = canvas.nodes.find((n) => String(n.id) === String(refId))
-    if (refNode?.node_type === 'root') {
+    if (isRootNode(refNode, canvas.nodes, canvas.edges)) {
       displayToast('The central root concept cannot have siblings. Add a child concept instead.')
       return
     }
@@ -747,19 +753,29 @@ export function EditorWorkspace({
 
   const handleOpenAddNode = useCallback(
     (parentId = null) => {
-      setAddNodeInitialParentId(parentId || canvas.selectedNode?.id || null)
+      const structuralRoot = findStructuralRootNode(canvas.nodes, canvas.edges)
+      setAddNodeInitialParentId(
+        parentId || canvas.selectedNode?.id || (structuralRoot ? String(structuralRoot.id) : null),
+      )
       setShowAddNodeDialog(true)
     },
-    [canvas.selectedNode],
+    [canvas.selectedNode, canvas.nodes, canvas.edges],
   )
 
   const handleAddNodeConfirm = useCallback(
     ({ label, nodeType, description, connectToNodeId, edgeLabel }) => {
       setShowAddNodeDialog(false)
-      if (nodeType === 'root' && canvas.nodes.some((n) => n.node_type === 'root')) {
+      if (nodeType === 'root' && canvas.nodes.length > 0) {
         displayToast('A mind map can only have one central root concept.', 'error')
         return
       }
+      const structuralRoot = findStructuralRootNode(canvas.nodes, canvas.edges)
+      const effectiveParentId =
+        connectToNodeId ||
+        (nodeType !== 'root' && canvas.nodes.length > 0 && structuralRoot
+          ? String(structuralRoot.id)
+          : null)
+
       hasUserEditedRef.current = true
       const newNodeId = generateUUID()
       const isRoot = nodeType === 'root'
@@ -768,8 +784,8 @@ export function EditorWorkspace({
 
       let posX = 100
       let posY = 100
-      if (connectToNodeId) {
-        const parentNode = canvas.nodes.find((n) => n.id === connectToNodeId)
+      if (effectiveParentId) {
+        const parentNode = canvas.nodes.find((n) => String(n.id) === String(effectiveParentId))
         if (parentNode) {
           posX = (parentNode.pos_x ?? parentNode.x ?? 100) + 180
           posY = (parentNode.pos_y ?? parentNode.y ?? 100) + 60
@@ -793,49 +809,19 @@ export function EditorWorkspace({
 
       canvas.addNode(newNode)
 
-      if (mapId) {
-        mindMapService
-          .createNode(mapId, {
-            label,
-            node_type: nodeType,
-            description,
-            pos_x: posX,
-            pos_y: posY,
-            background_color: tint,
-            parent_node_id: connectToNodeId || undefined,
-            edge_label: edgeLabel || undefined,
-          })
-          .catch((err) => {
-            console.warn('Failed to immediately persist created node via API:', err)
-          })
-      }
-
-      if (connectToNodeId) {
+      if (effectiveParentId) {
         const edgeId = generateUUID()
         canvas.addEdge({
           id: edgeId,
-          source_node_id: connectToNodeId,
+          source_node_id: effectiveParentId,
           target_node_id: newNodeId,
           label: edgeLabel || '',
         })
-        if (mapId) {
-          mindMapService
-            .createEdge(mapId, {
-              source_node_id: connectToNodeId,
-              target_node_id: newNodeId,
-              label: edgeLabel || '',
-            })
-            .catch((err) => {
-              console.warn('Failed to persist created edge, rolling back canvas:', err)
-              canvas.deleteEdge?.(edgeId)
-              displayToast(`Failed to connect edge: ${err.message}`, 'error')
-            })
-        }
       }
 
       displayToast(`Added ${nodeType} node: "${label}"`)
     },
-    [canvas, mapId, displayToast],
+    [canvas, displayToast],
   )
 
   const handleEdgeClick = useCallback(
@@ -848,39 +834,23 @@ export function EditorWorkspace({
   )
 
   const handleSaveEdge = useCallback(
-    async (edgeId, updates) => {
+    (edgeId, updates) => {
       hasUserEditedRef.current = true
       canvas.updateEdge?.(edgeId, updates)
       setSelectedEdge((prev) => (prev ? { ...prev, ...updates } : null))
-      if (mapId) {
-        try {
-          await mindMapService.updateEdge(mapId, edgeId, updates)
-          displayToast('Edge updated successfully.')
-        } catch (err) {
-          console.warn('Failed to save edge:', err)
-          displayToast(`Failed to update edge: ${err.message}`, 'error')
-        }
-      }
+      displayToast('Edge updated.')
     },
-    [canvas, mapId, displayToast],
+    [canvas, displayToast],
   )
 
   const handleDeleteEdge = useCallback(
-    async (edgeId) => {
+    (edgeId) => {
       hasUserEditedRef.current = true
       canvas.deleteEdge?.(edgeId)
       setSelectedEdge(null)
-      if (mapId) {
-        try {
-          await mindMapService.deleteEdge(mapId, edgeId)
-          displayToast('Edge deleted.')
-        } catch (err) {
-          console.warn('Failed to delete edge:', err)
-          displayToast(`Failed to delete edge: ${err.message}`, 'error')
-        }
-      }
+      displayToast('Edge removed.')
     },
-    [canvas, mapId, displayToast],
+    [canvas, displayToast],
   )
 
   const handleStartAddEdge = useCallback(
@@ -897,6 +867,13 @@ export function EditorWorkspace({
       setSelectedEdge(null)
       const targetId = typeof nodeOrId === 'string' ? nodeOrId : nodeOrId?.id
       if (connectSourceNodeId && targetId && connectSourceNodeId !== targetId) {
+        const connection = { source_node_id: connectSourceNodeId, target_node_id: targetId }
+        const validation = validateConnection(canvas.nodes, canvas.edges, connection)
+        if (!validation.valid) {
+          displayToast(validation.reason)
+          setConnectSourceNodeId(null)
+          return
+        }
         hasUserEditedRef.current = true
         const edgeId = generateUUID()
         canvas.addEdge({
@@ -905,27 +882,14 @@ export function EditorWorkspace({
           target_node_id: targetId,
           label: '',
         })
-        if (mapId) {
-          mindMapService
-            .createEdge(mapId, {
-              source_node_id: connectSourceNodeId,
-              target_node_id: targetId,
-              label: '',
-            })
-            .catch((err) => {
-              console.warn('Failed to persist created edge, rolling back canvas:', err)
-              canvas.deleteEdge?.(edgeId)
-              displayToast(`Failed to connect edge: ${err.message}`, 'error')
-            })
-        }
-        displayToast('Edge connected successfully.')
+        displayToast('Concepts connected.')
         setConnectSourceNodeId(null)
         return
       }
       setConnectSourceNodeId(null)
       canvas.selectNode(nodeOrId)
     },
-    [connectSourceNodeId, canvas, mapId, displayToast],
+    [connectSourceNodeId, canvas, displayToast],
   )
 
   const handlePaneClick = useCallback(() => {
@@ -935,8 +899,10 @@ export function EditorWorkspace({
   }, [canvas])
 
   const handleBack = useCallback(async () => {
+    const requestSeq = ++backRequestSeqRef.current
     if (hasUserEditedRef.current || autosave.hasPendingSave()) {
       await autosave.flushSave()
+      if (requestSeq !== backRequestSeqRef.current) return
       if (!lastSaveSucceededRef.current || hasUserEditedRef.current) {
         if (!saveToastSetRef.current) {
           displayToast('Unable to save latest changes. Please retry before leaving.')
@@ -1075,6 +1041,7 @@ export function EditorWorkspace({
       <AddNodeDialog
         isOpen={showAddNodeDialog}
         availableNodes={canvas.nodes}
+        availableEdges={canvas.edges}
         initialParentId={addNodeInitialParentId}
         onConfirm={handleAddNodeConfirm}
         onCancel={() => setShowAddNodeDialog(false)}

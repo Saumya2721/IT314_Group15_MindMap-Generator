@@ -86,8 +86,14 @@ export default function GeneratingPage({ initialPhase }) {
           setMapVersion(graphData.version)
         }
 
-        // If map is currently being synthesized, switch to generating/progress view
-        if (mapData?.latest_job_status === 'running' || mapData?.latest_job_status === 'pending') {
+        // If full synthesis map generation is currently running, switch to generating/progress view
+        const isActiveJob =
+          mapData?.latest_job_status === 'running' || mapData?.latest_job_status === 'pending'
+        const isFullSynthesisJob =
+          !mapData?.latest_job_type ||
+          mapData.latest_job_type === 'generate' ||
+          mapData.latest_job_type === 'regenerate_full'
+        if (isActiveJob && isFullSynthesisJob) {
           setJobId(mapData.latest_job_id)
           setIsRegeneration(mapData.latest_job_type?.startsWith('regenerate') ?? false)
           setPhase('generating')

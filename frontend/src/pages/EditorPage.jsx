@@ -26,6 +26,7 @@ export default function EditorPage() {
   // Regeneration & Job Polling State
   const [isRegenerating, setIsRegenerating] = useState(false)
   const [activeJobId, setActiveJobId] = useState(null)
+  const [activeJobIsRegen, setActiveJobIsRegen] = useState(true)
   const [toastMessage, setToastMessage] = useState('')
 
   const showToast = useCallback((msg) => {
@@ -55,9 +56,16 @@ export default function EditorPage() {
           })
         }
 
-        // If an ARQ generation job is currently running, resume polling
-        if (mapData?.latest_job_status === 'running' || mapData?.latest_job_status === 'pending') {
+        // If a full-map ARQ generation job is currently running, resume polling
+        const isActiveJob =
+          mapData?.latest_job_status === 'running' || mapData?.latest_job_status === 'pending'
+        const isFullSynthesisJob =
+          !mapData?.latest_job_type ||
+          mapData.latest_job_type === 'generate' ||
+          mapData.latest_job_type === 'regenerate_full'
+        if (isActiveJob && isFullSynthesisJob) {
           setActiveJobId(mapData.latest_job_id)
+          setActiveJobIsRegen(mapData.latest_job_type !== 'generate')
           setIsRegenerating(true)
           setIsLoading(false)
           return
@@ -120,6 +128,7 @@ export default function EditorPage() {
           detail_level: detailLevel,
         })
         setActiveJobId(res.job_id)
+        setActiveJobIsRegen(true)
         setIsRegenerating(true)
       } catch (err) {
         showToast(err.message || 'Failed to trigger regeneration. Existing mind map preserved.')
@@ -205,7 +214,7 @@ export default function EditorPage() {
         mapId={mapId}
         jobId={activeJobId}
         mapTitle={mapTitle}
-        isRegeneration={true}
+        isRegeneration={activeJobIsRegen}
         existingNodes={graphNodes}
         onComplete={handleRegenerationComplete}
         onCancel={handleRegenerationCancel}

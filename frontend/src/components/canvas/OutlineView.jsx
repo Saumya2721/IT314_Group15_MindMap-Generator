@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useCallback } from 'react'
+import { findStructuralRootNode, isRootNode } from '../../utils/connectionGuards'
 import './OutlineView.css'
 
 /**
@@ -41,10 +42,13 @@ export function buildTree(rawNodes = [], rawEdges = []) {
     }
   }
 
-  // Find root node (node_type === 'root' or zero in-degree)
-  let rootNode = rawNodes.find((n) => n.node_type === 'root')
+  // Find root node (structural root with fallback to first node for partial previews)
+  let rootNode = findStructuralRootNode(rawNodes, rawEdges)
   if (!rootNode) {
-    rootNode = rawNodes.find((n) => !parentLookup.has(String(n.id))) || rawNodes[0]
+    rootNode =
+      rawNodes.find((n) => n.node_type === 'root') ||
+      rawNodes.find((n) => !parentLookup.has(String(n.id))) ||
+      rawNodes[0]
   }
 
   const visited = new Set()
@@ -236,12 +240,12 @@ export default function OutlineView({
     // Collapse all branches (depth >= 1)
     const toCollapse = new Set()
     for (const n of nodes) {
-      if (n.node_type !== 'root') {
+      if (!isRootNode(n, nodes, edges)) {
         toCollapse.add(String(n.id))
       }
     }
     setCollapsedSet(toCollapse)
-  }, [nodes])
+  }, [nodes, edges])
 
   if (!nodes || nodes.length === 0) {
     return (
