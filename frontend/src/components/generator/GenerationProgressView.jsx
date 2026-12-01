@@ -33,6 +33,7 @@ export function GenerationProgressView({
   const [isCancelling, setIsCancelling] = useState(false)
   const [showCancelConfirm, setShowCancelConfirm] = useState(false)
   const [isLeaving, setIsLeaving] = useState(false)
+  const [pollResumeTick, setPollResumeTick] = useState(0)
 
   const isMountedRef = useRef(true)
   const pollTimerRef = useRef(null)
@@ -40,6 +41,8 @@ export function GenerationProgressView({
   const pollErrorCountRef = useRef(0)
   const completedJobIdRef = useRef(null)
   const isDispatchingRef = useRef(false)
+  const dispatchPromiseRef = useRef(null)
+  const cancelRequestedRef = useRef(false)
 
   // Track isRegeneration and existing graph for P0 safety checks
   const isRegenMode = isRegeneration || (Array.isArray(existingNodes) && existingNodes.length > 0)
@@ -70,7 +73,7 @@ export function GenerationProgressView({
   // Initial generation dispatch (when no jobId is provided upfront)
   useEffect(() => {
     if (currentJobId || !mapId || !initialParams) return
-    if (isDispatchingRef.current) return
+    if (isDispatchingRef.current || cancelRequestedRef.current) return
     isDispatchingRef.current = true
 
     const dispatch = async () => {
@@ -79,7 +82,7 @@ export function GenerationProgressView({
       setCurrentStep(1)
 
       try {
-        const genRes = await mindMapService.generateMap(mapId, {
+        const genPromise = mindMapService.generateMap(mapId, {
           topic: initialParams.topic,
           ideas: initialParams.ideas || '',
           detail_level: initialParams.detail_level || 'overview',
@@ -87,15 +90,18 @@ export function GenerationProgressView({
           files: initialParams.files || [],
           seed_url: initialParams.seed_url || initialParams.seedUrl || null,
         })
+        dispatchPromiseRef.current = genPromise
+        const genRes = await genPromise
 
-        if (!isMountedRef.current) return
+        if (!isMountedRef.current || cancelRequestedRef.current) return
         setCurrentJobId(genRes.job_id)
       } catch (err) {
-        if (!isMountedRef.current) return
+        if (!isMountedRef.current || cancelRequestedRef.current) return
         const msg = err.message || 'Unable to start synthesis. Please try again.'
         setGenerationError(msg)
         if (onError) onError(msg)
       } finally {
+        dispatchPromiseRef.current = null
         isDispatchingRef.current = false
       }
     }
@@ -228,7 +234,7 @@ export function GenerationProgressView({
         pollTimerRef.current = null
       }
     }
-  }, [mapId, currentJobId, onComplete, onError])
+  }, [mapId, currentJobId, onComplete, onError, pollResumeTick])
 
   // Unified cancel flow with confirmation and server-side cancellation
   const handleRequestCancel = useCallback(() => {
@@ -243,15 +249,42 @@ export function GenerationProgressView({
 
   const handleConfirmCancel = useCallback(async () => {
     setIsCancelling(true)
+    cancelRequestedRef.current = true
     if (pollTimerRef.current) {
       clearTimeout(pollTimerRef.current)
       pollTimerRef.current = null
     }
 
+    let targetJobId = currentJobId
     try {
-      if (mapId && currentJobId) {
-        completedJobIdRef.current = currentJobId
-        await mindMapService.cancelJob(mapId, currentJobId, {
+      if (!targetJobId && dispatchPromiseRef.current) {
+        try {
+          const genRes = await dispatchPromiseRef.current
+          if (genRes?.job_id) {
+            targetJobId = genRes.job_id
+          }
+        } catch {
+          // Dispatch failed or had an ambiguous network error; reconcile with server below
+        }
+      }
+
+      if (!targetJobId && mapId && typeof mindMapService.getMapById === 'function') {
+        try {
+          const mapMeta = await mindMapService.getMapById(mapId)
+          if (
+            mapMeta?.latest_job_id &&
+            (mapMeta.latest_job_status === 'pending' || mapMeta.latest_job_status === 'running')
+          ) {
+            targetJobId = mapMeta.latest_job_id
+          }
+        } catch {
+          // Best-effort lookup only
+        }
+      }
+
+      if (mapId && targetJobId) {
+        completedJobIdRef.current = targetJobId
+        await mindMapService.cancelJob(mapId, targetJobId, {
           delete_empty_draft: !isRegenRef.current,
         })
       }
@@ -266,9 +299,14 @@ export function GenerationProgressView({
       }
     } catch (err) {
       if (!isMountedRef.current) return
+      cancelRequestedRef.current = false
       completedJobIdRef.current = null
+      if (targetJobId && targetJobId !== currentJobId) {
+        setCurrentJobId(targetJobId)
+      }
       setShowCancelConfirm(false)
       setIsCancelling(false)
+      setPollResumeTick((t) => t + 1)
       const errMsg = err?.message || 'Failed to cancel generation job'
       setGenerationError(errMsg)
       if (onError) onError(errMsg)

@@ -1,5 +1,5 @@
 import { useReducer, useCallback } from 'react'
-import { validateConnection, getDescendantNodeIds } from '../../utils/connectionGuards'
+import { validateConnection, getDescendantNodeIds, isRootNode } from '../../utils/connectionGuards'
 
 export function generateUUID() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -216,7 +216,7 @@ export function canvasReducer(state, action) {
       if (!parentNode) return state
 
       const snap = { nodes: state.nodes, edges: state.edges }
-      const isParentRoot = parentNode.node_type === 'root'
+      const isParentRoot = isRootNode(parentNode, state.nodes, state.edges)
       const childType = action.payload.node_type || (isParentRoot ? 'branch' : 'concept')
       const childTint =
         action.payload.background_color ||
@@ -258,7 +258,7 @@ export function canvasReducer(state, action) {
     case 'ADD_SIBLING_NODE': {
       const refId = String(action.payload.refId)
       const refNode = state.nodes.find((n) => String(n.id) === refId)
-      if (!refNode || refNode.node_type === 'root') {
+      if (!refNode || isRootNode(refNode, state.nodes, state.edges)) {
         // Root cannot have siblings
         return state
       }
@@ -402,7 +402,7 @@ export function canvasReducer(state, action) {
     case 'DELETE_NODE': {
       const id = String(action.payload)
       const nodeToDelete = state.nodes.find((n) => String(n.id) === id)
-      if (!nodeToDelete || nodeToDelete.node_type === 'root') {
+      if (!nodeToDelete || isRootNode(nodeToDelete, state.nodes, state.edges)) {
         // Root node cannot be deleted
         return state
       }
@@ -427,7 +427,7 @@ export function canvasReducer(state, action) {
     case 'DELETE_BRANCH': {
       const rootDeleteId = String(action.payload)
       const nodeToDelete = state.nodes.find((n) => String(n.id) === rootDeleteId)
-      if (!nodeToDelete || nodeToDelete.node_type === 'root') {
+      if (!nodeToDelete || isRootNode(nodeToDelete, state.nodes, state.edges)) {
         return state
       }
 

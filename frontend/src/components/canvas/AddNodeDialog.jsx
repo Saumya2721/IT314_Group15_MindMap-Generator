@@ -1,4 +1,5 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
+import { findStructuralRootNode, isRootNode } from '../../utils/connectionGuards'
 import './AddNodeDialog.css'
 
 const NODE_TYPES = [
@@ -10,35 +11,51 @@ const NODE_TYPES = [
 export default function AddNodeDialog({
   isOpen,
   availableNodes = [],
+  availableEdges = [],
   initialParentId = null,
   onConfirm,
   onCancel,
 }) {
-  const hasExistingRoot = availableNodes.some((n) => n.node_type === 'root')
-  const rootNode = availableNodes.find((n) => n.node_type === 'root')
+  const isCanvasEmpty = availableNodes.length === 0
+  const structuralRoot = findStructuralRootNode(availableNodes, availableEdges)
 
-  // A mind map has exactly one central root. If a root exists, users can choose
-  // between Branch (major sub-category) and Concept (detail / formula node).
-  const selectableTypes = NODE_TYPES.filter((t) => t.value !== 'root' || !hasExistingRoot)
+  // A mind map has exactly one central root. Root can only be created when the canvas is empty.
+  const selectableTypes = NODE_TYPES.filter((t) => t.value !== 'root' || isCanvasEmpty)
+
+  const defaultParentId = initialParentId || (structuralRoot ? String(structuralRoot.id) : '')
+  const resolveDefaultType = (parentId) => {
+    if (isCanvasEmpty) return 'root'
+    if (parentId && isRootNode(parentId, availableNodes, availableEdges)) return 'branch'
+    return 'concept'
+  }
 
   const [label, setLabel] = useState('New Concept')
-  const [connectToNodeId, setConnectToNodeId] = useState(initialParentId || '')
-  const [nodeType, setNodeType] = useState(() => {
-    const parent = availableNodes.find((n) => n.id === initialParentId)
-    if (parent?.node_type === 'root') return 'branch'
-    return hasExistingRoot ? 'concept' : 'root'
-  })
+  const [connectToNodeId, setConnectToNodeId] = useState(defaultParentId)
+  const [nodeType, setNodeType] = useState(() => resolveDefaultType(defaultParentId))
   const [description, setDescription] = useState('')
   const [edgeLabel, setEdgeLabel] = useState('')
+  const wasOpenRef = useRef(false)
+
+  useEffect(() => {
+    if (isOpen && !wasOpenRef.current) {
+      const nextParent = initialParentId || (structuralRoot ? String(structuralRoot.id) : '')
+      setLabel('New Concept')
+      setConnectToNodeId(nextParent)
+      setNodeType(resolveDefaultType(nextParent))
+      setDescription('')
+      setEdgeLabel('')
+    }
+    wasOpenRef.current = isOpen
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen])
 
   if (!isOpen) return null
 
   const handleParentChange = (newParentId) => {
     setConnectToNodeId(newParentId)
-    const parent = availableNodes.find((n) => n.id === newParentId)
-    if (parent?.node_type === 'root') {
+    if (newParentId && isRootNode(newParentId, availableNodes, availableEdges)) {
       setNodeType('branch')
-    } else if (nodeType === 'root' && hasExistingRoot) {
+    } else if (nodeType === 'root' && !isCanvasEmpty) {
       setNodeType('concept')
     }
   }
@@ -99,9 +116,9 @@ export default function AddNodeDialog({
           <div className="add-node-field">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <label className="add-node-label">Node Hierarchy Type</label>
-              {hasExistingRoot && rootNode && (
+              {structuralRoot && (
                 <span style={{ fontSize: '11px', color: 'var(--text-muted, #757773)' }}>
-                  Root: <strong>{rootNode.label}</strong>
+                  Root: <strong>{structuralRoot.label}</strong>
                 </span>
               )}
             </div>

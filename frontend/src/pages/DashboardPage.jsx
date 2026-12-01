@@ -118,13 +118,19 @@ export default function DashboardPage() {
 
   const bannerError = (debouncedQuery.trim() ? searchError : null) || actionError || error
 
-  // Navigate to editor for completed map OR to generating page for active synthesis
+  // Navigate to editor for completed/branch/chat maps OR to generating page for active full synthesis
   const handleCardClick = (id, map) => {
-    if (map?.latest_job_status === 'running' || map?.latest_job_status === 'pending') {
+    const isActiveJob = map?.latest_job_status === 'running' || map?.latest_job_status === 'pending'
+    const isFullSynthesisJob =
+      map?.latest_job_type === 'generate' || map?.latest_job_type === 'regenerate_full'
+    const hasNoTypeHint = !map?.latest_job_type
+
+    if (isActiveJob && (isFullSynthesisJob || hasNoTypeHint)) {
       navigate('/generating', {
         state: {
           mapId: id,
           jobId: map.latest_job_id,
+          isRegeneration: map?.latest_job_type === 'regenerate_full',
           title: map.title,
           topic: map.title,
         },
