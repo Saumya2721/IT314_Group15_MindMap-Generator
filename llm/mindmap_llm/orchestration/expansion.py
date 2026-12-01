@@ -544,7 +544,7 @@ def merge_expanded_branches(
             id=root_provisional_id,
             label=outline_root.label,
             description=outline_root.description,
-            node_type=getattr(outline_root, "node_type", "default"),
+            node_type="root",
             sources=["seed"],
         )
     )
