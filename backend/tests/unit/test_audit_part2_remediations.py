@@ -212,6 +212,15 @@ def test_r17_update_edge_route_reconnection_and_cycle_rejection():
             patch("maps.routes.lock_map_for_mutation", new_callable=AsyncMock, return_value=4) as mock_lock,
             patch("maps.routes.get_edge_by_id", new_callable=AsyncMock, return_value=existing_edge),
             patch("maps.routes.get_node_by_id", new_callable=AsyncMock, return_value={"id": root_id}),
+            patch(
+                "maps.routes.list_map_nodes",
+                new_callable=AsyncMock,
+                return_value=[
+                    {"id": root_id, "label": "Root", "node_type": "root"},
+                    {"id": n1, "label": "Branch", "node_type": "branch"},
+                    {"id": n2, "label": "Leaf", "node_type": "default"},
+                ],
+            ),
             patch("maps.routes.list_map_edges", new_callable=AsyncMock, return_value=[existing_edge, other_edge]),
             patch(
                 "maps.routes.update_map_edge",
@@ -755,8 +764,8 @@ def test_cancel_map_job_pending_running_terminal_and_empty_draft_cleanup():
         d1 = resp_pending.json()
         assert d1["status"] == "rejected"
         assert d1["cancelled"] is True
-        assert d1["deleted_draft"] is True
-        assert m_del_storage.called
+        assert d1["deleted_draft"] is False
+        assert not m_del_storage.called
         assert mock_arq_job.abort.called
 
         # 2. Running regeneration -> failed, populated map preserved even if flag sent

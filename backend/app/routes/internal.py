@@ -20,6 +20,7 @@ from core.config import settings
 from core.supabase import bearer, require_active_profile, verify_access_token
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials
+from maps.graph_validator import reconcile_root_node_types, validate_graph_structure
 from pydantic import BaseModel, Field, model_validator
 from services.generator import compute_layout
 from services.pipeline_config import effective_config, pipeline_pool, read_config_overrides
@@ -187,13 +188,18 @@ async def report_progress(
     - Running jobs must have started_at IS NOT NULL and progress_percent < 100.
     - Transitions pending jobs to running. 100% is exclusively set at terminal completion.
     """
-    await verify_callback_auth(job_id, request, authorization, creds)
+    job_ctx = await verify_callback_auth(job_id, request, authorization, creds)
+    if job_ctx.get("status") in ("completed", "failed", "rejected"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot update progress: job has already reached terminal status '{job_ctx.get('status')}'",
+        )
     pool = request.app.state.pool
 
     # Clamp progress_percent to max 99% during non-terminal ticks
     clamped_progress = min(max(payload.progress_percent, 0), 99)
 
-    await pool.execute(
+    exec_status = await pool.execute(
         """
         UPDATE public.generation_jobs
            SET status = 'running',
@@ -204,6 +210,16 @@ async def report_progress(
         job_id,
         clamped_progress,
     )
+    if isinstance(exec_status, str) and exec_status.startswith("UPDATE "):
+        try:
+            updated_rows = int(exec_status.split(" ", 1)[1])
+        except ValueError:
+            updated_rows = 1
+        if updated_rows == 0:
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot update progress: job has already reached a terminal state.",
+            )
     logger.info("Job %s progress: %d%%", job_id, clamped_progress)
     return None
 
@@ -281,6 +297,11 @@ async def report_complete(
         is_branch_regen = job_type in ("regenerate_node", JobType.REGENERATE_NODE)
         if not is_branch_regen:
             compute_layout(nodes_raw, edges_raw)
+            reconcile_root_node_types(nodes_raw, edges_raw)
+        else:
+            for n in nodes_raw:
+                if str(n.get("node_type") or "").strip().lower() == "root":
+                    n["node_type"] = "default"
 
         node_records = [
             NodeRecord(
@@ -350,14 +371,14 @@ async def report_complete(
                     """
                     UPDATE public.generation_jobs
                        SET status = 'failed',
-                           progress_percent = 100,
+                           progress_percent = GREATEST(0, LEAST(COALESCE(progress_percent, 0), 99)),
                            started_at = COALESCE(started_at, now()),
                            completed_at = now(),
                            error_message = $2
                      WHERE id = $1
                     """,
                     job_id,
-                    f"Node regeneration skipped: map was modified concurrently (version changed from {result.expected_map_version} to {current_map_version}).",
+                    f"Node regeneration skipped: map was modified concurrently (version changed from {expected_version} to {current_map_version}).",
                 )
                 map_owner = await conn.fetchval("SELECT user_id FROM public.mind_maps WHERE id = $1", map_id)
                 if map_owner:
@@ -418,13 +439,32 @@ async def report_complete(
                 new_edges=edge_records,
                 expected_map_version=expected_version,
             )
+            merged_nodes = await list_map_nodes(conn, map_id)
+            merged_edges = await list_map_edges(conn, map_id)
+            if merged_nodes:
+                dag_errors = validate_graph_structure(
+                    [dict(n) for n in merged_nodes],
+                    [dict(e) for e in merged_edges],
+                    map_id=map_id,
+                )
+                if dag_errors:
+                    raise HTTPException(
+                        status_code=422,
+                        detail={
+                            "error": "GraphValidationError",
+                            "message": "Merged branch regeneration failed graph validation.",
+                            "errors": dag_errors,
+                        },
+                    )
         elif job_type in ("regenerate_full", "regenerate", JobType.REGENERATE_FULL):
             if job_row.get("base_map_version") is None or current_map_version != job_row["base_map_version"]:
                 await conn.execute(
                     """
                     UPDATE public.generation_jobs
-                       SET status = 'failed', progress_percent = 100,
-                           started_at = COALESCE(started_at, now()), completed_at = now(),
+                       SET status = 'failed',
+                           progress_percent = GREATEST(0, LEAST(COALESCE(progress_percent, 0), 99)),
+                           started_at = COALESCE(started_at, now()),
+                           completed_at = now(),
                            error_message = 'Map changed while regeneration was running. Existing edits were preserved.'
                      WHERE id = $1
                     """,

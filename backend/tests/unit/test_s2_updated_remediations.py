@@ -341,10 +341,17 @@ def test_batch_update_edge_reconnection(auth_client):
     mock_conn.fetchval = AsyncMock(return_value=1)
     mock_conn.fetchrow = AsyncMock(return_value={"id": edge_id, "source_node_id": node_a, "target_node_id": node_c})
     mock_conn.fetch = AsyncMock(
-        return_value=[
-            {"id": node_a, "map_id": map_id, "label": "A"},
-            {"id": node_b, "map_id": map_id, "label": "B"},
-            {"id": node_c, "map_id": map_id, "label": "C"},
+        side_effect=[
+            [{"id": node_a}, {"id": node_c}],  # same-map referential check for update_edges
+            [
+                {"id": node_a, "map_id": map_id, "label": "A", "node_type": "root"},
+                {"id": node_b, "map_id": map_id, "label": "B", "node_type": "branch"},
+                {"id": node_c, "map_id": map_id, "label": "C", "node_type": "default"},
+            ],
+            [
+                {"id": uuid.uuid4(), "map_id": map_id, "source_node_id": node_a, "target_node_id": node_b},
+                {"id": edge_id, "map_id": map_id, "source_node_id": node_a, "target_node_id": node_c},
+            ],
         ]
     )
     mock_conn.execute = AsyncMock()
@@ -1311,7 +1318,7 @@ async def test_f3_regenerate_node_enqueue_failure_marks_job_rejected():
 
     mock_conn = MagicMock()
     mock_conn.execute = AsyncMock()
-    mock_conn.fetchval = AsyncMock(return_value=uuid.uuid4())
+    mock_conn.fetchval = AsyncMock(return_value=1)
 
     class FakeTx:
         async def __aenter__(self):
