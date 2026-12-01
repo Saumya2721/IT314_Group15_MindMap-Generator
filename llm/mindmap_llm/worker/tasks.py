@@ -232,7 +232,12 @@ async def _run_regenerate_node(
 
     ancestor_labels = request.effective_ancestor_labels
     breadcrumb = " > ".join([*ancestor_labels, selected_node.label])
-    allowed_ids = {str(selected_node.id), *(str(n.id) for n in branch_nodes)}
+    preserved_ids: set[str] = set()
+    if isinstance(request.branch_context, dict):
+        preserved_ids = {str(p) for p in (request.branch_context.get("preserved_descendant_ids") or [])}
+    elif request.branch_context is not None and hasattr(request.branch_context, "preserved_descendant_ids"):
+        preserved_ids = {str(p) for p in (request.branch_context.preserved_descendant_ids or [])}
+    allowed_ids = {str(selected_node.id), *(str(n.id) for n in branch_nodes), *preserved_ids}
 
     parent_edges: list[Any] = []
     if isinstance(request.branch_context, dict):

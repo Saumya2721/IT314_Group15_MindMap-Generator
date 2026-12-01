@@ -124,3 +124,4 @@ class WorkerSettings:
     redis_settings = build_worker_redis_settings()
     max_jobs = get_settings().arq.max_jobs
     job_timeout = get_settings().arq.job_timeout_s
+    allow_abort_jobs = True
