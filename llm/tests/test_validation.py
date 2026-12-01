@@ -6,6 +6,7 @@ import pytest
 from contracts.models import NodeDraft
 from validation.schema import (
     ValidationFailure,
+    resolve_branch_to_records,
     resolve_to_records,
     validate_branch_draft,
     validate_draft,
@@ -216,3 +217,34 @@ def test_downstream_cycle_rejected_and_dag_diamond_accepted():
     draft = validate_draft(diamond_payload)
     assert len(draft.nodes) == 5
     assert len(draft.edges) == 5
+
+
+def test_long_node_type_rejected_and_duplicate_edges_deduplicated():
+    too_long_payload = {
+        "nodes": [{"id": "root", "label": "Root", "node_type": "x" * 51}],
+        "edges": [],
+    }
+    with pytest.raises(ValidationFailure):
+        validate_draft(too_long_payload)
+
+    dup_payload = {
+        "nodes": [
+            {"id": "root", "label": "Root", "node_type": "root"},
+            {"id": "c1", "label": "Child", "node_type": "default"},
+        ],
+        "edges": [
+            {"source": "root", "target": "c1", "label": "includes"},
+            {"source": "root", "target": "c1", "label": " includes "},
+            {"source": "root", "target": "c1", "label": None},
+            {"source": "root", "target": "c1", "label": "   "},
+            {"source": "root", "target": "c1", "label": "depends on"},
+        ],
+    }
+    draft = validate_draft(dup_payload)
+    _, full_edges = resolve_to_records(draft)
+    assert sorted(e.label for e in full_edges) == ["depends on", "includes", "relates to"]
+
+    selected = NodeDraft(id=uuid.uuid4(), label="Root", node_type="root")
+    branch_draft = validate_branch_draft(dup_payload, selected_node=selected)
+    _, branch_edges = resolve_branch_to_records(branch_draft, selected_node=selected)
+    assert sorted(e.label for e in branch_edges) == ["depends on", "includes", "relates to"]

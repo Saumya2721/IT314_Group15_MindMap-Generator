@@ -51,7 +51,7 @@ class _DraftNode(BaseModel):
     description: str | None = None
     background_color: str | None = None
     text_color: str | None = None
-    node_type: str = "default"
+    node_type: str = Field(default="default", min_length=1, max_length=50)
     sources: list[str] = Field(default_factory=list)
 
     @field_validator("background_color", "text_color")
@@ -368,6 +368,32 @@ def validate_draft(payload: dict) -> DraftMindMap:
         raise ValidationFailure([str(exc)]) from exc
 
 
+def _resolve_unique_edges(
+    draft_edges: list[_DraftEdge],
+    id_map: dict[str, UUID],
+) -> list[EdgeDraft]:
+    """Resolve provisional edges to UUIDs while deduplicating (source, target, label) triples."""
+    edges: list[EdgeDraft] = []
+    seen: set[tuple[UUID, UUID, str]] = set()
+    for e in draft_edges:
+        src_id = id_map[e.source]
+        tgt_id = id_map[e.target]
+        label = e.label.strip() if e.label and e.label.strip() else "relates to"
+        key = (src_id, tgt_id, label)
+        if key in seen:
+            continue
+        seen.add(key)
+        edges.append(
+            EdgeDraft(
+                id=uuid4(),
+                source_node_id=src_id,
+                target_node_id=tgt_id,
+                label=label,
+            )
+        )
+    return edges
+
+
 def resolve_to_records(
     draft: DraftMindMap,
     supporting_context: list[Any] | None = None,
@@ -414,15 +440,7 @@ def resolve_to_records(
         )
         for n in draft.nodes
     ]
-    edges = [
-        EdgeDraft(
-            id=uuid4(),
-            source_node_id=id_map[e.source],
-            target_node_id=id_map[e.target],
-            label=e.label.strip() if e.label and e.label.strip() else "relates to",
-        )
-        for e in draft.edges
-    ]
+    edges = _resolve_unique_edges(draft.edges, id_map)
     return nodes, edges
 
 
@@ -582,13 +600,5 @@ def resolve_branch_to_records(
         )
         for n in draft.nodes
     ]
-    edges = [
-        EdgeDraft(
-            id=uuid4(),
-            source_node_id=id_map[e.source],
-            target_node_id=id_map[e.target],
-            label=e.label.strip() if e.label and e.label.strip() else "relates to",
-        )
-        for e in draft.edges
-    ]
+    edges = _resolve_unique_edges(draft.edges, id_map)
     return nodes, edges
