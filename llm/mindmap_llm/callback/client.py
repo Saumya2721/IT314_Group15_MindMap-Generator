@@ -31,6 +31,10 @@ class CallbackAlreadySent(Exception):
     terminal callback (complete/fail) already went out for this job."""
 
 
+class JobTerminatedError(CallbackAlreadySent):
+    """Raised when backend reports HTTP 409 because the job was cancelled or finalized."""
+
+
 class JobCallbackClient:
     """One instance per job (built per task invocation, not shared).
 
@@ -71,7 +75,12 @@ class JobCallbackClient:
             resp = await self._client.post(
                 f"/internal/jobs/{self._job_id}/progress", json={"progress_percent": percent}
             )
+            if resp.status_code == 409:
+                self._terminal_sent = True
+                raise JobTerminatedError(f"job {self._job_id}: terminated on backend (409)")
             resp.raise_for_status()
+        except JobTerminatedError:
+            raise
         except httpx.HTTPError as exc:
             # A missed progress tick is not fatal to the generation itself —
             # log it and keep going rather than failing the whole job over
@@ -81,7 +90,8 @@ class JobCallbackClient:
     async def _send_result(self, path: str, payload: str, status: str) -> dict:
         if self._terminal_sent:
             raise CallbackAlreadySent(f"job {self._job_id}: terminal result already submitted")
-        self._terminal_sent = True
+
+        replay_queued = False
         if self._redis is not None:
             try:
                 await self._redis.enqueue_job(
@@ -95,9 +105,19 @@ class JobCallbackClient:
                     _job_id=f"terminal:{self._job_id}",
                     _defer_by=20,
                 )
+                replay_queued = True
             except Exception:
                 logger.exception("job %s: could not persist callback retry", self._job_id)
-        return await self._post_result(path, payload, status)
+
+        try:
+            res = await self._post_result(path, payload, status)
+            self._terminal_sent = True
+            return res
+        except Exception as exc:
+            # Lock out subsequent fail() fallback only when replay persistence or backend 409 conflict holds
+            if replay_queued or (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 409):
+                self._terminal_sent = True
+            raise
 
     async def _post_result(self, path: str, payload: str, status: str) -> dict:
         for attempt in range(3):

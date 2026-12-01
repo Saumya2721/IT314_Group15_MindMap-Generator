@@ -455,3 +455,60 @@ async def test_generation_populates_prompt_items_log_and_seed_length():
     assert isinstance(final_state["prompt_items_log"], list)
     assert "seed_length" in final_state
     assert final_state["seed_length"] == len(seed)
+
+
+@pytest.mark.asyncio
+async def test_generate_mindmap_preflight_already_terminal_aborts_before_llm():
+    from unittest.mock import AsyncMock
+
+    from callback.client import JobCallbackClient
+
+    payload = _build_request_payload()
+    real_cb = JobCallbackClient(
+        job_id=uuid.UUID(payload["job_id"]),
+        base_url="https://api.test",
+        token="secret-token",
+    )
+    real_cb.check_status = AsyncMock(return_value={"already_terminal": True, "status": "rejected"})  # type: ignore[method-assign]
+    real_cb.aclose = AsyncMock()  # type: ignore[method-assign]
+
+    llm = ExplodingLLM([])
+    ctx = {
+        "llm": llm,
+        "decision_model": FakeDecisionModel(),
+        "embedding_provider": FakeEmbeddingProvider(),
+        "vector_store": FakeVectorStore(),
+        "tools": {},
+        "settings": Settings(),
+        "callback": real_cb,
+    }
+
+    res = await generate_mindmap(ctx, payload)
+    assert res["status"] == "rejected"
+    assert real_cb.aclose.await_count >= 1
+
+
+@pytest.mark.asyncio
+async def test_generate_mindmap_midflight_job_terminated_stops_cleanly():
+    from callback.client import JobTerminatedError
+
+    class TerminatedCallbackClient(FakeCallbackClient):
+        async def progress(self, percent: int) -> None:
+            raise JobTerminatedError("Cancelled mid-flight")
+
+    payload = _build_request_payload()
+    callback = TerminatedCallbackClient()
+    ctx = {
+        "llm": FakeLLMProvider([json.dumps(VALID_DRAFT_PAYLOAD)]),
+        "decision_model": FakeDecisionModel(),
+        "embedding_provider": FakeEmbeddingProvider(),
+        "vector_store": FakeVectorStore(),
+        "tools": {},
+        "settings": Settings(),
+        "callback": callback,
+    }
+
+    res = await generate_mindmap(ctx, payload)
+    assert res["status"] == "failed"
+    assert res["error"]["error_type"] == "JobTerminatedError"
+    assert callback.terminal_sent is False

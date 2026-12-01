@@ -28,7 +28,7 @@ _pkg_root = Path(__file__).resolve().parent.parent
 if str(_pkg_root) not in sys.path:
     sys.path.insert(0, str(_pkg_root))
 
-from callback.client import CallbackAlreadySent, JobCallbackClient
+from callback.client import CallbackAlreadySent, JobCallbackClient, JobTerminatedError
 from chat.agent import run_chat_turn
 from contracts.models import (
     ChatIntent,
@@ -100,8 +100,23 @@ async def generate_mindmap(ctx: dict, request_payload: dict) -> dict:
 
     # S3-L3: Retrieve user memories before generation and inject into initial state.
     # Gracefully skips if user_id/callback_base_url absent or backend unreachable.
-    if request.user_id is None and isinstance(callback, JobCallbackClient):
-        request.user_id = (await callback.check_status()).get("owner_id")
+    status_info: dict = {}
+    if isinstance(callback, JobCallbackClient):
+        status_info = await callback.check_status()
+        if status_info.get("already_terminal"):
+            logger.info(
+                "job %s: already finalized (%s) before worker start; aborting.",
+                request.job_id,
+                status_info.get("status"),
+            )
+            await callback.aclose()
+            return {
+                "job_id": str(request.job_id),
+                "map_id": str(request.map_id),
+                "status": str(status_info.get("status") or "cancelled"),
+            }
+        if request.user_id is None:
+            request.user_id = status_info.get("owner_id")
     gen_query = request.topic or request.ideas or "mind map generation"
     _mem_system_prompt, retrieved_memories = await retrieve_and_inject_memories(
         system_prompt="",  # We pass memories via state's long_term_memories list instead
@@ -119,6 +134,19 @@ async def generate_mindmap(ctx: dict, request_payload: dict) -> dict:
 
     try:
         result = await _run(request, namespace, deps, long_term_memories=long_term_memories)
+    except JobTerminatedError:
+        logger.info("job %s: terminated on backend mid-flight (cancelled); stopping worker task.", request.job_id)
+        return GenerationResult(
+            job_id=request.job_id,
+            map_id=request.map_id,
+            status="failed",
+            error=GenerationError(
+                stage="cancelled",
+                error_type="JobTerminatedError",
+                message="Job cancelled on backend.",
+                retryable=False,
+            ),
+        ).model_dump(mode="json")
     except (NoUsableSeedContent, NoPriorSeedError) as exc:  # "Nothing to generate from" — a clean reject, not a crash.
         # NoUsableSeedContent: every uploaded file + text was unusable (generate).
         # NoPriorSeedError: no prior seed to regenerate from (reconstruct_seed_from_namespace).
