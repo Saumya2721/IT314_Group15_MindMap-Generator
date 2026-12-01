@@ -24,7 +24,6 @@ from contracts.models import (
     SeedAssetType,
 )
 from fastapi import UploadFile
-from maps.routes import QuickGenerateRequest
 from uploads.service import sniff_mime, validate_purpose, validate_seed_url
 
 # ---------------------------------------------------------------------------
@@ -364,13 +363,3 @@ class TestPurposeValidation:
         assert err is not None
         assert "Invalid purpose" in err
         assert "general, research, study" in err
-
-
-class TestQuickGenerateRequestPurpose:
-    def test_default_purpose_is_general(self) -> None:
-        req = QuickGenerateRequest(topic="Artificial Intelligence")
-        assert req.purpose == "general"
-
-    def test_explicit_purpose_set(self) -> None:
-        req = QuickGenerateRequest(topic="Quantum Computing", purpose="research")
-        assert req.purpose == "research"

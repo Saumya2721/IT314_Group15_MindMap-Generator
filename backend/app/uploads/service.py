@@ -231,6 +231,70 @@ async def store_files(
     return result
 
 
+async def _list_storage_prefix_recursive(
+    bucket: Any,
+    root_prefix: str,
+    *,
+    page_size: int = 100,
+    max_depth: int = 6,
+) -> set[str]:
+    """Recursively list all object keys under ``root_prefix`` with pagination.
+
+    Raises on Storage listing failures so callers never proceed with partial
+    discovery. Guards against cyclic or statically mocked folder responses via
+    ``max_depth``.
+    """
+    keys: set[str] = set()
+    visited_folders: set[str] = set()
+    folders: list[tuple[str, int]] = [(root_prefix.rstrip("/"), 0)]
+
+    while folders:
+        folder, depth = folders.pop()
+        if folder in visited_folders:
+            continue
+        visited_folders.add(folder)
+
+        offset = 0
+        while True:
+            page = await asyncio.to_thread(
+                bucket.list,
+                folder,
+                {"limit": page_size, "offset": offset, "sortBy": {"column": "name", "order": "asc"}},
+            )
+            if not page:
+                break
+            if not isinstance(page, list):
+                break
+            for item in page:
+                name = item.get("name") if isinstance(item, dict) else getattr(item, "name", None)
+                if not name:
+                    continue
+                item_id = item.get("id") if isinstance(item, dict) else getattr(item, "id", None)
+                path = f"{folder}/{name}"
+                if item_id is None:
+                    if depth < max_depth:
+                        folders.append((path, depth + 1))
+                else:
+                    keys.add(path)
+            if len(page) < page_size:
+                break
+            offset += len(page)
+
+    return keys
+
+
+async def _fetch_seed_storage_keys(pool: Any, query: str, param: UUID) -> set[str]:
+    rows = await pool.fetch(query, param)
+    keys: set[str] = set()
+    for row in rows:
+        key = row.get("storage_key") if isinstance(row, dict) else getattr(row, "storage_key", None)
+        if not key and isinstance(row, dict):
+            key = row.get("storage_path")
+        if key:
+            keys.add(str(key))
+    return keys
+
+
 async def delete_map_storage_files(
     user_id: UUID,
     map_id: UUID,
@@ -238,66 +302,49 @@ async def delete_map_storage_files(
 ) -> list[str]:
     """Remove all Supabase Storage files associated with a map.
 
-    Cleans up files recorded in the database (public.seed_assets) and any
-    files stored under the storage prefix `<user_id>/<map_id>/`.
+    Propagates DB discovery, Storage listing, and removal failures so map
+    deletion never leaves orphaned storage objects.
     """
     keys_to_remove: set[str] = set()
 
-    # 1. Fetch explicitly recorded storage paths from DB if pool is available
     if pool is not None:
         try:
-            rows = await pool.fetch(
-                """
-                SELECT sa.storage_key
-                FROM public.seed_assets sa
-                JOIN public.generation_jobs gj ON sa.generation_job_id = gj.id
-                WHERE gj.map_id = $1 AND sa.storage_key IS NOT NULL
-                """,
-                map_id,
+            keys_to_remove.update(
+                await _fetch_seed_storage_keys(
+                    pool,
+                    """
+                    SELECT sa.storage_key
+                    FROM public.seed_assets sa
+                    JOIN public.generation_jobs gj ON sa.generation_job_id = gj.id
+                    WHERE gj.map_id = $1 AND sa.storage_key IS NOT NULL
+                    """,
+                    map_id,
+                )
             )
-            for r in rows:
-                key = r.get("storage_key") or r.get("storage_path")
-                if key:
-                    keys_to_remove.add(key)
         except Exception as exc:
-            logger.warning("Could not query seed_assets for map %s: %s", map_id, exc)
+            logger.error("Failed to query seed_assets for map %s: %s", map_id, exc)
+            raise RuntimeError(f"Storage discovery DB query failed for map {map_id}: {exc}") from exc
 
-    # 2. Discover any objects under the folder prefix <user_id>/<map_id>/
+    bucket = admin.storage.from_(BUCKET)
+    prefix = f"{user_id}/{map_id}"
     try:
-        prefix = f"{user_id}/{map_id}"
-        top_items = await asyncio.to_thread(admin.storage.from_(BUCKET).list, prefix)
-        if isinstance(top_items, list):
-            for item in top_items:
-                name = item.get("name") if isinstance(item, dict) else getattr(item, "name", None)
-                if not name:
-                    continue
-                sub_path = f"{prefix}/{name}"
-                # If name looks like a UUID or folder, inspect nested files
-                try:
-                    sub_items = await asyncio.to_thread(admin.storage.from_(BUCKET).list, sub_path)
-                    if isinstance(sub_items, list) and sub_items:
-                        for sub in sub_items:
-                            sub_name = sub.get("name") if isinstance(sub, dict) else getattr(sub, "name", None)
-                            if sub_name:
-                                keys_to_remove.add(f"{sub_path}/{sub_name}")
-                    else:
-                        keys_to_remove.add(sub_path)
-                except Exception:
-                    keys_to_remove.add(sub_path)
+        discovered = await _list_storage_prefix_recursive(bucket, prefix)
+        keys_to_remove.update(discovered)
     except Exception as exc:
-        logger.warning("Could not list storage prefix %s/%s: %s", user_id, map_id, exc)
+        logger.error("Failed to list storage prefix %s: %s", prefix, exc)
+        raise RuntimeError(f"Storage discovery failed for prefix {prefix}: {exc}") from exc
 
-    if keys_to_remove:
-        keys_list = list(keys_to_remove)
+    ordered = sorted(keys_to_remove)
+    if ordered:
         try:
-            await asyncio.to_thread(admin.storage.from_(BUCKET).remove, keys_list)
-            logger.info("Successfully deleted %d storage files for map %s", len(keys_list), map_id)
-            return keys_list
+            for offset in range(0, len(ordered), 100):
+                await asyncio.to_thread(bucket.remove, ordered[offset : offset + 100])
+            logger.info("Successfully deleted %d storage files for map %s", len(ordered), map_id)
         except Exception as exc:
-            logger.warning("Failed to remove storage keys %s for map %s: %s", keys_list, map_id, exc)
-            raise RuntimeError(f"Storage deletion failed for keys {keys_list}: {exc}") from exc
+            logger.warning("Failed to remove storage keys %s for map %s: %s", ordered, map_id, exc)
+            raise RuntimeError(f"Storage deletion failed for keys {ordered}: {exc}") from exc
 
-    return []
+    return ordered
 
 
 async def delete_user_storage_files(
@@ -307,41 +354,24 @@ async def delete_user_storage_files(
     """Delete account-owned objects, propagating discovery and cleanup errors."""
     keys: set[str] = set()
     if pool is not None:
-        rows = await pool.fetch(
-            """
-            SELECT sa.storage_key
-            FROM public.seed_assets sa
-            JOIN public.generation_jobs gj ON sa.generation_job_id = gj.id
-            JOIN public.mind_maps m ON gj.map_id = m.id
-            WHERE m.user_id = $1 AND sa.storage_key IS NOT NULL
-            """,
-            user_id,
+        keys.update(
+            await _fetch_seed_storage_keys(
+                pool,
+                """
+                SELECT sa.storage_key
+                FROM public.seed_assets sa
+                JOIN public.generation_jobs gj ON sa.generation_job_id = gj.id
+                JOIN public.mind_maps m ON gj.map_id = m.id
+                WHERE m.user_id = $1 AND sa.storage_key IS NOT NULL
+                """,
+                user_id,
+            )
         )
-        keys.update(row["storage_key"] for row in rows)
 
     bucket = admin.storage.from_(BUCKET)
-    folders = [str(user_id)]
-    page_size = 100
-    while folders:
-        folder = folders.pop()
-        offset = 0
-        while True:
-            page = await asyncio.to_thread(
-                bucket.list,
-                folder,
-                {"limit": page_size, "offset": offset, "sortBy": {"column": "name", "order": "asc"}},
-            )
-            for item in page:
-                path = f"{folder}/{item['name']}"
-                if item.get("id") is None:
-                    folders.append(path)
-                else:
-                    keys.add(path)
-            if len(page) < page_size:
-                break
-            offset += len(page)
+    keys.update(await _list_storage_prefix_recursive(bucket, str(user_id)))
 
     ordered = sorted(keys)
-    for offset in range(0, len(ordered), page_size):
-        await asyncio.to_thread(bucket.remove, ordered[offset : offset + page_size])
+    for offset in range(0, len(ordered), 100):
+        await asyncio.to_thread(bucket.remove, ordered[offset : offset + 100])
     return ordered
