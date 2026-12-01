@@ -548,10 +548,22 @@ async def confirm_action(
                 if create_nodes:
                     delta_payload["create_nodes"] = create_nodes
                 if delete_nodes:
-                    root_rows = await pool.fetch(
-                        "SELECT id FROM public.nodes WHERE map_id = $1 AND node_type = 'root'", map_id
+                    from maps.graph_validator import find_root_node_id
+
+                    all_nodes_rows = await pool.fetch(
+                        "SELECT id, node_type FROM public.nodes WHERE map_id = $1",
+                        map_id,
                     )
-                    root_ids = {str(r["id"]) for r in root_rows}
+                    all_edges_rows = await pool.fetch(
+                        "SELECT source_node_id, target_node_id FROM public.edges WHERE map_id = $1",
+                        map_id,
+                    )
+                    nodes_data = [dict(r) for r in all_nodes_rows]
+                    edges_data = [dict(r) for r in all_edges_rows]
+                    root_ids = {str(r["id"]) for r in nodes_data if r.get("node_type") == "root"}
+                    structural_root_id = find_root_node_id(nodes_data, edges_data)
+                    if structural_root_id is not None:
+                        root_ids.add(str(structural_root_id))
                     for item in delete_nodes:
                         nid = str(item.get("id") if isinstance(item, dict) else item)
                         if nid in root_ids:
