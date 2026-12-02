@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from unittest.mock import patch
+from urllib.parse import urlparse
 
 import httpx
 import pytest
@@ -69,9 +70,10 @@ async def test_arxiv_403_falls_back_to_openalex_and_activates_cooldown(monkeypat
 
     async def handler(url: str, params=None, headers=None):
         called_urls.append(url)
-        if "export.arxiv.org" in url:
+        host = urlparse(url).hostname
+        if host == "export.arxiv.org":
             return httpx.Response(403, text="403 Forbidden", request=httpx.Request("GET", url))
-        if "api.openalex.org" in url:
+        if host == "api.openalex.org":
             seen_oa_headers.append(dict(headers or {}))
             payload = {
                 "results": [
@@ -116,11 +118,12 @@ async def test_arxiv_403_falls_back_to_openalex_and_activates_cooldown(monkeypat
 @pytest.mark.asyncio
 async def test_arxiv_falls_back_to_crossref_when_openalex_rate_limited(monkeypatch):
     async def handler(url: str, params=None, headers=None):
-        if "export.arxiv.org" in url:
+        host = urlparse(url).hostname
+        if host == "export.arxiv.org":
             return httpx.Response(403, text="Forbidden", request=httpx.Request("GET", url))
-        if "api.openalex.org" in url:
+        if host == "api.openalex.org":
             return httpx.Response(429, json={"error": "rate limit"}, request=httpx.Request("GET", url))
-        if "api.crossref.org" in url:
+        if host == "api.crossref.org":
             payload = {
                 "message": {
                     "items": [
@@ -154,7 +157,7 @@ async def test_arxiv_falls_back_to_crossref_when_openalex_rate_limited(monkeypat
 @pytest.mark.asyncio
 async def test_arxiv_falls_back_to_europepmc_and_raises_only_when_all_fail(monkeypatch):
     async def handler_epmc(url: str, params=None, headers=None):
-        if "europepmc" in url:
+        if urlparse(url).hostname == "www.ebi.ac.uk":
             payload = {
                 "resultList": {
                     "result": [
