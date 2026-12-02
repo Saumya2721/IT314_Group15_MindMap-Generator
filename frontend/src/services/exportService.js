@@ -154,8 +154,9 @@ export async function exportMindMap({ mapTitle, options = {}, onProgress, onStag
     if (scope === 'full' && typeof flowApi?.fitAllNodes === 'function') {
       report(35)
       await flowApi.fitAllNodes()
-      // Let React Flow + edges settle before rasterizing
+      // Let React Flow + SVG edges settle before cloning the DOM
       await new Promise((resolve) => setTimeout(resolve, 120))
+      await waitForAnimationFrames(2)
     }
 
     // 2) Rasterize the canvas DOM
@@ -167,6 +168,7 @@ export async function exportMindMap({ mapTitle, options = {}, onProgress, onStag
       scale: resolveScaleMultiplier(scale),
       useCORS: true,
       logging: false,
+      onclone: (clonedDoc, clonedElement) => prepareClonedCanvasForExport(clonedDoc, clonedElement),
       ignoreElements: (element) =>
         element.classList?.contains('react-flow__controls') ||
         element.classList?.contains('react-flow__minimap') ||
@@ -273,4 +275,316 @@ function triggerBlobDownload(blob, fileName) {
   anchor.click()
   document.body.removeChild(anchor)
   URL.revokeObjectURL(url)
+}
+
+const EDGE_SVG_PADDING = 24
+const SVG_NS = 'http://www.w3.org/2000/svg'
+const SVG_SHAPE_PROPS = [
+  'fill',
+  'fillOpacity',
+  'stroke',
+  'strokeWidth',
+  'strokeOpacity',
+  'strokeDasharray',
+  'strokeLinecap',
+  'strokeLinejoin',
+  'opacity',
+]
+const SVG_TEXT_PROPS = ['fontFamily', 'fontSize', 'fontWeight', 'textAnchor', 'dominantBaseline']
+
+function waitForAnimationFrames(count = 2) {
+  if (typeof requestAnimationFrame !== 'function') {
+    return Promise.resolve()
+  }
+  return new Promise((resolve) => {
+    let remaining = count
+    const step = () => {
+      remaining -= 1
+      if (remaining <= 0) {
+        resolve()
+        return
+      }
+      requestAnimationFrame(step)
+    }
+    requestAnimationFrame(step)
+  })
+}
+
+/**
+ * Compute bounding box of an SVG path's coordinates when `getBBox()` is unavailable.
+ * Handles absolute and relative M/L/Q/C/S/T/H/V/A/Z commands emitted by React Flow.
+ */
+export function extractPathBounds(d) {
+  if (!d || typeof d !== 'string') return null
+  const tokens = d.match(/[a-zA-Z]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g)
+  if (!tokens || tokens.length === 0) return null
+
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let curX = 0
+  let curY = 0
+  let startX = 0
+  let startY = 0
+  let cmd = ''
+  let i = 0
+
+  const record = (x, y) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return
+    minX = Math.min(minX, x)
+    minY = Math.min(minY, y)
+    maxX = Math.max(maxX, x)
+    maxY = Math.max(maxY, y)
+  }
+
+  const nextNum = () => {
+    if (i >= tokens.length || /^[a-zA-Z]$/.test(tokens[i])) return null
+    const val = Number(tokens[i++])
+    return Number.isFinite(val) ? val : null
+  }
+
+  while (i < tokens.length) {
+    if (/^[a-zA-Z]$/.test(tokens[i])) {
+      cmd = tokens[i++]
+      if (cmd === 'Z' || cmd === 'z') {
+        curX = startX
+        curY = startY
+        record(curX, curY)
+      }
+      continue
+    }
+
+    const isRel = cmd >= 'a' && cmd <= 'z'
+    const upper = cmd.toUpperCase()
+
+    if (upper === 'H') {
+      const val = nextNum()
+      if (val === null) break
+      curX = isRel ? curX + val : val
+      record(curX, curY)
+    } else if (upper === 'V') {
+      const val = nextNum()
+      if (val === null) break
+      curY = isRel ? curY + val : val
+      record(curX, curY)
+    } else if (upper === 'A') {
+      const rx = nextNum()
+      const ry = nextNum()
+      const rot = nextNum()
+      const largeArc = nextNum()
+      const sweep = nextNum()
+      const x = nextNum()
+      const y = nextNum()
+      if ([rx, ry, rot, largeArc, sweep, x, y].some((v) => v === null)) break
+      curX = isRel ? curX + x : x
+      curY = isRel ? curY + y : y
+      record(curX, curY)
+    } else if (upper === 'C') {
+      const x1 = nextNum()
+      const y1 = nextNum()
+      const x2 = nextNum()
+      const y2 = nextNum()
+      const x = nextNum()
+      const y = nextNum()
+      if ([x1, y1, x2, y2, x, y].some((v) => v === null)) break
+      const bx = isRel ? curX : 0
+      const by = isRel ? curY : 0
+      record(bx + x1, by + y1)
+      record(bx + x2, by + y2)
+      curX = bx + x
+      curY = by + y
+      record(curX, curY)
+    } else if (upper === 'Q' || upper === 'S') {
+      const x1 = nextNum()
+      const y1 = nextNum()
+      const x = nextNum()
+      const y = nextNum()
+      if ([x1, y1, x, y].some((v) => v === null)) break
+      const bx = isRel ? curX : 0
+      const by = isRel ? curY : 0
+      record(bx + x1, by + y1)
+      curX = bx + x
+      curY = by + y
+      record(curX, curY)
+    } else {
+      const x = nextNum()
+      const y = nextNum()
+      if (x === null || y === null) break
+      curX = isRel ? curX + x : x
+      curY = isRel ? curY + y : y
+      if (upper === 'M') {
+        startX = curX
+        startY = curY
+        // Subsequent coordinate pairs after M are treated as implicit L commands
+        cmd = isRel ? 'l' : 'L'
+      }
+      record(curX, curY)
+    }
+  }
+
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null
+  return { x: minX, y: minY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) }
+}
+
+function extractSvgGeometryBounds(svg) {
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+
+  const includeRect = (x, y, width, height) => {
+    if (![x, y, width, height].every(Number.isFinite)) return
+    minX = Math.min(minX, x)
+    minY = Math.min(minY, y)
+    maxX = Math.max(maxX, x + width)
+    maxY = Math.max(maxY, y + height)
+  }
+
+  svg.querySelectorAll('path[d]').forEach((pathEl) => {
+    const b = extractPathBounds(pathEl.getAttribute('d'))
+    if (b) includeRect(b.x, b.y, b.width, b.height)
+  })
+
+  svg.querySelectorAll('rect').forEach((rectEl) => {
+    const x = Number(rectEl.getAttribute('x') || 0)
+    const y = Number(rectEl.getAttribute('y') || 0)
+    const w = Number(rectEl.getAttribute('width') || 0)
+    const h = Number(rectEl.getAttribute('height') || 0)
+    includeRect(x, y, w, h)
+  })
+
+  svg.querySelectorAll('text').forEach((textEl) => {
+    const x = Number(textEl.getAttribute('x') || 0)
+    const y = Number(textEl.getAttribute('y') || 0)
+    includeRect(x - 40, y - 12, 80, 24)
+  })
+
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null
+  return { x: minX, y: minY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) }
+}
+
+function computeSvgContentBounds(svg) {
+  if (typeof svg.getBBox === 'function') {
+    try {
+      const box = svg.getBBox()
+      if (
+        box &&
+        Number.isFinite(box.x) &&
+        Number.isFinite(box.y) &&
+        Number.isFinite(box.width) &&
+        Number.isFinite(box.height) &&
+        (box.width > 0 || box.height > 0)
+      ) {
+        return { x: box.x, y: box.y, width: box.width, height: box.height }
+      }
+    } catch {
+      // Fall through to attribute-based geometry fallback
+    }
+  }
+  return extractSvgGeometryBounds(svg)
+}
+
+function inlineSvgStyles(svg, win) {
+  svg.querySelectorAll('.react-flow__edge-interaction').forEach((el) => el.remove())
+
+  const targets = svg.querySelectorAll(
+    'path, rect, circle, ellipse, line, polyline, polygon, text, tspan',
+  )
+  targets.forEach((el) => {
+    const tag = el.tagName.toLowerCase()
+    const isText = tag === 'text' || tag === 'tspan'
+    const isEdgePath = el.classList?.contains('react-flow__edge-path')
+    const explicitFill = el.style.fill || el.getAttribute('fill') || ''
+    const hasCustomFill =
+      explicitFill !== '' &&
+      explicitFill !== 'none' &&
+      explicitFill !== 'transparent' &&
+      explicitFill !== 'rgba(0, 0, 0, 0)'
+
+    if (win && typeof win.getComputedStyle === 'function') {
+      const computed = win.getComputedStyle(el)
+      const props = isText ? [...SVG_SHAPE_PROPS, ...SVG_TEXT_PROPS] : SVG_SHAPE_PROPS
+      props.forEach((prop) => {
+        if (isEdgePath && prop === 'fill' && !hasCustomFill) return
+        const val = computed[prop]
+        if (val !== undefined && val !== '') {
+          el.style[prop] = val
+        }
+      })
+    }
+
+    if (isEdgePath && !hasCustomFill) {
+      el.style.fill = 'none'
+    }
+  })
+}
+
+/**
+ * Prepare cloned React Flow SVG edges before html2canvas serializes them.
+ *
+ * `@xyflow/react` v12 renders each edge inside its own `position: absolute` `<svg>`
+ * with `overflow: visible` and no explicit `width`/`height`/`viewBox`. When html2canvas
+ * serializes an `<svg>` via `XMLSerializer` into an `<img>`, `overflow: visible` is ignored
+ * and CSS rules from external stylesheets are stripped. Giving each edge `<svg>` explicit
+ * flow-space `left`/`top`/`width`/`height`/`viewBox` plus inlined styles makes edges
+ * rasterize identically in both PNG and PDF exports.
+ */
+export function prepareClonedCanvasForExport(clonedDoc, clonedRoot) {
+  const root = clonedRoot || clonedDoc?.getElementById('mindmap-canvas-export')
+  if (!root) return
+
+  const win = clonedDoc?.defaultView || (typeof window !== 'undefined' ? window : null)
+  const sharedDefs = Array.from(root.querySelectorAll('.react-flow__marker defs'))
+
+  root.querySelectorAll('.react-flow__edges').forEach((edgesLayer) => {
+    edgesLayer.style.position = 'absolute'
+    edgesLayer.style.left = '0px'
+    edgesLayer.style.top = '0px'
+    edgesLayer.style.overflow = 'visible'
+
+    edgesLayer.querySelectorAll('svg').forEach((svg) => {
+      if (svg.classList?.contains('react-flow__marker')) return
+
+      inlineSvgStyles(svg, win)
+
+      if (
+        sharedDefs.length > 0 &&
+        !svg.querySelector('defs') &&
+        svg.querySelector('[marker-end], [marker-start], [marker-mid]')
+      ) {
+        const defsHolder = clonedDoc.createElementNS(SVG_NS, 'defs')
+        sharedDefs.forEach((defsEl) => {
+          Array.from(defsEl.children).forEach((child) => {
+            defsHolder.appendChild(child.cloneNode(true))
+          })
+        })
+        if (defsHolder.children.length > 0) {
+          svg.insertBefore(defsHolder, svg.firstChild)
+        }
+      }
+
+      const bounds = computeSvgContentBounds(svg)
+      if (!bounds) return
+
+      const vx = bounds.x - EDGE_SVG_PADDING
+      const vy = bounds.y - EDGE_SVG_PADDING
+      const vw = Math.max(1, bounds.width) + EDGE_SVG_PADDING * 2
+      const vh = Math.max(1, bounds.height) + EDGE_SVG_PADDING * 2
+
+      svg.style.position = 'absolute'
+      svg.style.left = `${vx}px`
+      svg.style.top = `${vy}px`
+      svg.style.width = `${vw}px`
+      svg.style.height = `${vh}px`
+      svg.style.overflow = 'visible'
+      svg.setAttribute('width', String(vw))
+      svg.setAttribute('height', String(vh))
+      svg.setAttribute('viewBox', `${vx} ${vy} ${vw} ${vh}`)
+      svg.setAttribute('preserveAspectRatio', 'none')
+      if (!svg.getAttribute('xmlns')) {
+        svg.setAttribute('xmlns', SVG_NS)
+      }
+    })
+  })
 }
