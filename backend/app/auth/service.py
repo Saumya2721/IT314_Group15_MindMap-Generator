@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import logging
+import re
 import secrets
 import string
 from typing import Any
@@ -12,6 +13,29 @@ from core.supabase import admin, anon_client, require_active_profile
 from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
+
+
+# Keep password checks on signup and password reset, not on login: existing
+# accounts must remain able to sign in with their current passwords.
+def _validate_new_password(password: str) -> None:
+    if (
+        len(password) < 8
+        or not any(ch.islower() for ch in password)
+        or not any(ch.isupper() for ch in password)
+        or not any(ch.isdigit() for ch in password)
+        or not any(ch in string.punctuation for ch in password)
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Password must be at least 8 characters and include uppercase, lowercase, a number, and a symbol.",
+        )
+
+
+def _validate_signup_email(email: str) -> str:
+    normalized = email.strip()
+    if len(normalized) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", normalized):
+        raise HTTPException(status_code=400, detail="Enter a valid email address.")
+    return normalized
 
 
 def _generate_pkce_pair(length: int = 64) -> tuple[str, str]:
@@ -26,6 +50,8 @@ def _generate_pkce_pair(length: int = 64) -> tuple[str, str]:
 class AuthService:
     @staticmethod
     def signup(email: str, password: str, name: str | None = None) -> dict[str, Any]:
+        email = _validate_signup_email(email)
+        _validate_new_password(password)
         payload: dict[str, Any] = {"email": email, "password": password}
         if name:
             payload["options"] = {"data": {"name": name, "full_name": name}}
@@ -122,6 +148,7 @@ class AuthService:
     @staticmethod
     def reset_password(token: str, new_password: str) -> dict[str, Any]:
         """Update password for the authenticated user using token/session."""
+        _validate_new_password(new_password)
         try:
             client = anon_client()
             # Set the current user session using the token to allow updating password
