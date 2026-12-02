@@ -140,6 +140,10 @@ class ToolConfig:
     arxiv_api_base: str = field(
         default_factory=lambda: os.environ.get("ARXIV_API_BASE", "https://export.arxiv.org/api/query")
     )
+    openalex_api_base: str = field(
+        default_factory=lambda: os.environ.get("OPENALEX_API_BASE", "https://api.openalex.org/works")
+    )
+    openalex_api_key: str = field(default_factory=lambda: os.environ.get("OPENALEX_API_KEY", "").strip())
     tool_timeout_s: float = field(default_factory=lambda: _get_float("TOOL_TIMEOUT_S", 15.0))
     # S3-L1: Per-tool timeouts
     web_search_timeout_s: float = field(default_factory=lambda: _get_float("TOOL_WEB_SEARCH_TIMEOUT_S", 15.0))

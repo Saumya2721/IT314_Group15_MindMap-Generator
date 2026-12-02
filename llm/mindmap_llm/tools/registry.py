@@ -27,6 +27,8 @@ def build_tool_registry(
         "arxiv_search": ArxivTool(
             api_base=settings.tools.arxiv_api_base,
             timeout_s=settings.tools.arxiv_search_timeout_s,
+            openalex_api_base=settings.tools.openalex_api_base,
+            openalex_api_key=settings.tools.openalex_api_key,
         ),
         "scholar": ScholarTool(
             api_base=settings.tools.scholar_api_base,
