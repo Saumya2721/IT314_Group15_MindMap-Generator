@@ -101,10 +101,10 @@ python -m ruff format --check .
 # 2. Linter check (Must report 0 errors)
 python -m ruff check .
 
-# 3. Static Type Analysis (Must report 0 issues across 97 source files)
+# 3. Static Type Analysis (Must report 0 issues across mindmap_llm)
 python -m mypy mindmap_llm
 
-# 4. Unit Test Suite (Must report 100% passed)
+# 4. Unit Test Suite (Must report 100% passed; see ./api.md for worker contracts)
 python -m pytest tests -q
 ```
 

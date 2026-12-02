@@ -8,8 +8,9 @@ and reports results to the backend over authenticated HTTP callbacks.
 
 ```
 supabase/
+├── api.md               Database RPC, view, RLS, and Storage contract reference
 ├── config.toml          Local Supabase CLI config (no secrets; env() references only)
-├── migrations/          24 sequential migrations applied in filename order by `supabase db reset` / `supabase db push`
+├── migrations/          25 sequential migrations applied in filename order by `supabase db reset` / `supabase db push`
 │   ├── 20260930000000_init_schema.sql                       v3 schema (users, maps, chat, jobs, seeds, nodes, edges, embeddings, RLS)
 │   ├── 20260930000100_storage_seed_assets.sql               private "seed-assets" bucket
 │   ├── 20261014000000_upgrade_profiles_rls.sql              users -> profiles, narrow RLS + column grants
@@ -21,12 +22,12 @@ supabase/
 │   ├── 20261120000100_s3_db2_agent_memories.sql             Sprint 3: agent_memories table, RLS, cascade delete
 │   ├── 20261121000000_s3_db3_admin_analytics_views.sql      Sprint 3: aggregate-only admin views (no content access)
 │   ├── 20261122000000_s3_db3_seed_asset_types.sql           Sprint 3: widen asset_type to include docx, pptx, url
-│   ├── 20261122000100_s3_be8_pipeline_config.sql            Sprint 3: pipeline_runtime_config table
+│   ├── 20261122000100_s3_be8_pipeline_config.sql            Sprint 3: public.pipeline_config table
 │   ├── 20261123000000_runtime_contract_repairs.sql          Sprint 3: runtime contract repairs & OCC version checks
 │   └── 20261130000000_s3_audit_part1_integrity_and_rls.sql  Part 1 audit: active-account RLS, pending_vector_cleanups, seed-assets MIME types
 ├── manual/
 │   └── drop_legacy_pgvector_column.sql   OPTIONAL, DESTRUCTIVE, never run by the CLI
-├── tests/database/      pgTAP tests, run with `supabase test db`
+├── tests/database/      14 pgTAP test suites, run with `supabase test db`
 │   ├── 01_schema_integrity.test.sql
 │   ├── 02_row_level_security.test.sql
 │   ├── 03_backend_contract.test.sql      replays the backend's real SQL statements
@@ -46,6 +47,9 @@ public.mind_maps.user_id   <- the only place ownership is stored
    ├── chat_threads (1 per map) ── chat_messages
    ├── generation_jobs ── seed_assets      (files live in Storage: seed-assets/<user_id>/<map_id>/<job_id>/<n>_<file>)
    ├── nodes ── edges                      (parent/child = directed edge source -> target; root = node with no incoming edge)
+   ├── node_comments                       (collaborative / owner comments attached to nodes)
+   ├── map_snapshots                       (versioned JSONB graph snapshots for history & rollback)
+   ├── map_comment_collaborators           (collaborator access grants for node commenting)
    └── embeddings                          (chunk text + Pinecone vector id; vectors live in Pinecone)
 
 public.agent_memories (id, user_id, map_id, kind, content, importance, last_accessed_at, disabled_at)
@@ -54,8 +58,13 @@ public.agent_memories (id, user_id, map_id, kind, content, importance, last_acce
 public.admin_audit_log (id, actor_id, target_user_id, action, metadata, created_at)
    └── immutable audit log tracking all administrative mutations.
 
-public.pipeline_runtime_config (key, value, updated_at, updated_by)
-   └── dynamic runtime pipeline settings (ENABLE_TWO_PASS, RESEARCH_ENGINE, IMAGE_EXTRACTOR, MODEL).
+public.pipeline_config (singleton, settings, updated_at, updated_by)
+   └── singleton dynamic runtime pipeline settings JSONB (ENABLE_TWO_PASS, RESEARCH_ENGINE, IMAGE_EXTRACTOR, MODEL).
+
+public.account_deletion_requests & public.pending_vector_cleanups
+   └── auditable account deletion tombstones and retryable Pinecone vector cleanup queue.
+
+Views: `admin_platform_summary_v`, `admin_daily_activity_v`, `admin_top_users_v`, `admin_job_breakdown_v`, `admin_user_directory_v`, `agent_memories_gdpr_export`.
 ```
 
 Triggers enforce what foreign keys cannot: every node, edge, job and embedding
@@ -160,4 +169,4 @@ All five original cross-repo schema/backend/LLM alignment notes have now been re
 4. **Storage files cleanup on map deletion (Resolved):** Implemented via `delete_map_storage_files` in `backend/app/uploads/service.py` (recursive pagination + `502` abort if storage deletion fails before deleting the DB row).
 5. **`get_or_create_chat_thread()` creation race (Resolved):** Implemented in `backend/db/repository.py` with `INSERT ... ON CONFLICT (map_id) DO NOTHING RETURNING id` and fallback re-select.
 
-For remaining post-deployment backlog items, see [docs/pending-and-deferred-issues.md](../docs/pending-and-deferred-issues.md).
+For complete RPC signatures, RLS helpers, analytics views, and Storage bucket details, see [`supabase/api.md`](./api.md).

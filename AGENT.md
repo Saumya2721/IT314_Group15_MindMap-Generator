@@ -10,11 +10,12 @@ The codebase is organized into four strictly decoupled workspaces:
 
 ```text
 IT314_Group15_MindMap-Generator/
-├── backend/                  # FastAPI REST API, Supabase auth, Postgres asyncpg, storage (mirrors contracts in app/contracts/)
-├── llm/                      # Detached ARQ background worker, LangGraph engine, Pinecone RAG (mirrors contracts in mindmap_llm/contracts/)
-├── frontend/                 # React 18 SPA, Vite, @xyflow/react canvas, warm editorial UI
-├── supabase/                 # PostgreSQL migrations, RLS policies, pgTAP tests, storage bucket config
-├── docs/                     # Architecture, requirements, deployment reviews, pending/deferred issues
+├── backend/                  # FastAPI REST API, Supabase auth, Postgres asyncpg, storage (api.md, app/contracts/)
+├── llm/                      # Detached ARQ background worker, LangGraph engine, Pinecone RAG (api.md, mindmap_llm/contracts/)
+├── frontend/                 # React 18 SPA, Vite, @xyflow/react canvas, warm editorial UI (api.md)
+├── supabase/                 # PostgreSQL migrations, RLS policies, pgTAP tests, storage bucket config (api.md)
+├── scripts/                  # GitHub repository configuration & branch protection script (setup_github.sh)
+├── docs/                     # Architecture, ER diagrams, engineering guides, and requirements
 └── AGENT.md                  # This master agent instruction document
 ```
 
@@ -59,7 +60,7 @@ IT314_Group15_MindMap-Generator/
 
 ### Invariant 5: Regeneration Safety & Unified Server-Side Cancellation (P0 Invariant)
 - **Never Delete Existing Maps on Cancellation or Regeneration**:
-  - For safety against unlocked storage-vs-edit deletion races, `POST /api/maps/{id}/jobs/{job_id}/cancel` retains empty drafts and Supabase Storage files (`deleted_draft=False`), while `DashboardPage.jsx` filters out empty inactive drafts. Durable locked draft/storage cleanup on cancel remains tracked in `docs/pending-and-deferred-issues.md`.
+  - For safety against unlocked storage-vs-edit deletion races, `POST /api/maps/{id}/jobs/{job_id}/cancel` retains empty drafts and Supabase Storage files (`deleted_draft=False`), while `DashboardPage.jsx` filters out empty inactive drafts.
   - Full map regeneration or branch regeneration (`isRegeneration === true` or existing nodes count > 0) **must never** delete the mind map or its existing graph on failure or cancellation.
 - **Unified Cancel Flow & Mid-Dispatch Safety (`POST /api/maps/{id}/jobs/{job_id}/cancel`)**: `GenerationProgressView.jsx` exposes a unified **Cancel** action (`"Cancel generation"` / `"Cancel regeneration"`) with a confirmation dialog (`"Keep generating"` / `"Confirm cancel"`). If Cancel is confirmed while initial `generateMap` dispatch is still in flight, it awaits the server `job_id` before calling `cancelJob`, and automatically resumes polling if `cancelJob` fails (`pollResumeTick`), alongside `"Run in background"`.
 - **Job-Type Routing (`list_maps`, `get_map`, `search_maps`)**: All three queries share a lateral subquery limited to `job_type IN ('generate', 'regenerate_full', 'regenerate_node')` (active jobs ordered first) and return `latest_job_type` so only active `generate`/`regenerate_full` jobs route to the full-page generator, leaving `chat_turn` and `regenerate_node` in Editor.
@@ -79,7 +80,7 @@ IT314_Group15_MindMap-Generator/
 
 ### Invariant 8: Role-Based Admin Oversight & Zero-Content-SELECT Boundary (S3-DB1, S3-BE1)
 - **Role Enforcement**: User role is persisted in `profiles.role` (`user` or `admin`, default `user`). All administrative routes (`/admin/*`) strictly enforce the `require_admin_role()` dependency.
-- **Zero Content SELECT Invariant**: Admins have **zero SELECT permissions** on user content tables (`mind_maps`, `nodes`, `edges`, `chat_messages`, `agent_memories`). Admin analytics are computed exclusively via aggregate database views (`admin_stats_view`).
+- **Zero Content SELECT Invariant**: Admins have **zero SELECT permissions** on user content tables (`mind_maps`, `nodes`, `edges`, `chat_messages`, `agent_memories`). Admin analytics are computed exclusively via aggregate database views (`admin_active_users`, `admin_generation_counts`, `admin_generation_failure_rates`, `admin_job_error_categories`, `admin_performance_latencies`).
 - **Audit Logging**: Every administrative action (suspension, unsuspension, deletion, config changes) must write an immutable record to `admin_audit_log` with actor ID, target user ID, action, and JSONB metadata.
 
 ### Invariant 9: Long-Term Memory Lifecycle & User Sovereignty (S3-DB2, S3-BE4, S3-L3)
@@ -135,7 +136,7 @@ Every agent task must verify that the corresponding quality gates pass with **0 
 Set-Location "backend"
 python -m ruff format --check .     # Formatting check
 python -m ruff check .              # Ruff linter (0 errors)
-python -m mypy app                  # Mypy typecheck (0 errors across 53 source files)
+python -m mypy app                  # Mypy typecheck (0 errors)
 python -m pytest tests/unit -q      # Pytest unit tests (100% passing)
 ```
 
@@ -144,7 +145,7 @@ python -m pytest tests/unit -q      # Pytest unit tests (100% passing)
 Set-Location "llm"
 python -m ruff format --check .             # Formatting check
 python -m ruff check .                      # Ruff linter (0 errors)
-python -m mypy mindmap_llm                  # Mypy typecheck (0 errors across 97 source files)
+python -m mypy mindmap_llm                  # Mypy typecheck (0 errors)
 python -m pytest tests -q                   # Pytest unit tests
 ```
 

@@ -3,7 +3,7 @@
 Comprehensive architectural guide to the FastAPI backend service: its core components, lifecycle state machine, queue orchestration, data models, error compensation, and integration with the LLM worker.
 
 Companion documents:
-- [`api.md`](../api.md): Complete unified API specification for frontend developers.
+- [`api.md`](./api.md): Complete backend REST, auth, memory, admin, and internal callback API specification.
 - [`llm/llm.md`](../llm/llm.md): Deep-dive into the LLM background worker and LangGraph pipeline.
 - [`llm/api.md`](../llm/api.md): Low-level worker-backend contracts.
 
@@ -19,37 +19,30 @@ The backend acts as the **central orchestrator, source of truth, security gateke
 
 ```
 backend/
-app/
-├── main.py                     FastAPI application factory, lifespan startup, CORS, router mounting
-├── core/
-│   ├── config.py               Application settings via pydantic-settings (.env parsing)
-│   ├── supabase.py             Supabase client, admin client, JWT validation, cookie auth
-│   └── security.py             Security helpers, token generation, cryptographic hashing
+├── app/
+│   ├── main.py                     FastAPI application factory, lifespan startup, CORS, router mounting
+│   ├── auth/                       Auth router helpers and Pydantic schemas
+│   ├── chat/                       Map chat assistant router (/api/chat/messages, actions confirm, history)
+│   ├── contracts/                  Shared wire contracts with LLM worker (GenerationRequest, ChatTurnRequest, etc.)
+│   ├── core/                       Config, Supabase admin client, JWT/cookie auth, security helpers
+│   ├── maps/                       Core map/node/edge/comment CRUD, export, branch/node regen, DAG validator
+│   ├── memories/                   Long-term agent memory CRUD (/memory/*), GDPR export, & /internal/memory/*
+│   ├── memory/                     Short-term sliding-window chat memory & summary callback routes
+│   ├── routes/
+│   │   ├── admin.py                Admin metrics (/admin/stats, /admin/dashboard), users, audit-log, config
+│   │   ├── auth.py                 User auth (/auth/signup, /login, /oauth/*, /refresh, /logout, /me/account)
+│   │   ├── internal.py             Worker callbacks (/internal/jobs/*, /internal/chat/*, /internal/config)
+│   │   └── users.py                User profile management endpoints (/me)
+│   ├── services/                   Layout generator, branch_regen, export_service, mindmap_service, queue, rate_limiter, runner, pipeline_config
+│   ├── snapshots/                  Map snapshot versioning & restore routes (/api/maps/{id}/snapshots/*)
+│   └── uploads/                    Magic-byte sniffing, size validation, Supabase Storage upload & cleanup
 ├── db/
-│   ├── schema.sql              Canonical PostgreSQL schema with constraints, triggers, and indices
-│   ├── connection.py           asyncpg connection pool creator with JSONB/vector codecs & transaction helper
-│   ├── models.py               Pydantic models representing DB entities (MindMap, Job, Node, Edge, etc.)
-│   └── repository.py           High-performance asyncpg data access layer with strict transaction boundaries
-├── maps/
-│   └── routes.py               Core public REST API: /api/maps, /generate, /regenerate, /jobs
-├── routes/
-│   ├── auth.py                 User authentication endpoints (/auth/signup, /auth/login, /auth/logout)
-│   ├── internal.py             Worker callback endpoints (/internal/jobs/{id}/progress, /complete, /fail)
-│   └── users.py                User profile management endpoints
-├── services/
-│   ├── generator.py            Auto-layout coordinate calculation (compute_layout)
-│   ├── mindmap_service.py      High-level mind map business logic and transaction orchestration
-│   ├── queue.py                ARQ Redis producer (enqueue_generation_job, get_redis_pool)
-│   ├── runner.py               In-memory rate limiter (limiter)
-│   └── storage.py              Signed URL generators and file management
-├── uploads/
-│   └── service.py              Magic-byte file sniffing, size validation, and Supabase Storage uploads
-├── contracts/
-│   └── models.py               Shared wire contracts with LLM worker (GenerationRequest, GenerationResult)
+│   ├── connection.py               asyncpg connection pool creator with JSONB/vector codecs & transaction helper
+│   ├── models.py                   Domain dataclasses/models representing DB entities
+│   └── repository.py               Asyncpg data access layer with strict transaction boundaries
 ├── tests/
-│   ├── test_generator_and_health.py
-│   └── test_queue_contract.py  Contract tests for queue, callbacks, compensation, and 501 rejections
-└── pytest.ini                  Pytest configuration (asyncio mode = auto)
+│   └── unit/                       Unit tests covering auth, contracts, graph validation, layout, memory, admin, export
+└── pyproject.toml                  Dependencies, uv settings, Ruff, Mypy, and Pytest configuration
 ```
 
 ---
@@ -219,17 +212,16 @@ When a user submits files and triggers generation, operations span multiple syst
 
 ## 6. Visual Layout Engine (`services/generator.py`)
 
-Mind maps generated by the LLM contain purely semantic structure (`parent_id`, `node_type`). The backend layout engine calculates initial Cartesian coordinates `(pos_x, pos_y)` before inserting nodes into PostgreSQL:
+Mind maps generated by the LLM contain purely semantic structure (`parent_id`, `node_type`). The backend layout engine calculates deterministic initial Top-to-Bottom hierarchical tree coordinates `(position_x, position_y)` before inserting nodes into PostgreSQL (`compute_layout`, `compute_incremental_layout`, `compute_branch_layout`):
 
 ```python
 def compute_layout(nodes: list[dict], edges: list[dict]) -> list[dict]:
 ```
 
-1. **Root Centering**: The single `root` node is placed at origin `(0, 0)`.
-2. **Radial Angle Distribution**: Main topics (children of root) are evenly distributed along an ellipse/circle with radius $R_1 \approx 300\text{px}$.
-3. **Branch Sector Fan-Out**: Subtopics fan outward radially in their parent's angular cone with incremental radius $R_2 \approx 500\text{px}$ and angular spread.
-4. **Collision Avoidance**: Leaf nodes and deep branches are offset along the Y-axis to ensure no overlapping nodes.
-5. **Client Drag Flexibility**: Frontend canvas libraries (e.g., React Flow) can freely update coordinates via `PATCH /api/maps/{map_id}/nodes/{node_id}` without constraint violations.
+1. **Root / Top-Row Anchor**: Top-level nodes start at `_ROOT_Y = 80.0` and step downward by `_ROW_HEIGHT = 200.0` per tree depth.
+2. **Subtree Width Allocation**: Leaf cards reserve `_CARD_WIDTH = 260.0` separated horizontally by `_SIBLING_GAP_X = 40.0`; parent nodes center horizontally above their child span, and disconnected components are spaced by `_COMPONENT_GAP_X = 120.0`.
+3. **Incremental & Branch Regeneration**: `compute_incremental_layout` and `compute_branch_layout` place newly appended or regenerated subtrees around surviving nodes without shifting locked coordinates.
+4. **Client Drag Flexibility**: Frontend ReactFlow canvases can freely update coordinates via `PATCH /api/maps/{map_id}/nodes/{node_id}` without constraint violations.
 
 ---
 
@@ -237,7 +229,7 @@ def compute_layout(nodes: list[dict], edges: list[dict]) -> list[dict]:
 
 1. **Dual Authentication Support**:
    - **Bearer Token**: `Authorization: Bearer <access_token>` (for standard API clients and mobile).
-   - **Secure Cookies**: Reads `sb-access-token` and `sb-refresh-token` with `HttpOnly`, `SameSite=Lax`, `Secure` flags.
+   - **Secure Cookies**: Reads `access_token` and `refresh_token` with `HttpOnly`, `SameSite=Lax`, and configurable `Secure` flags.
 2. **Cryptographic Callback Verification**:
    - Backend generates a high-entropy 256-bit random URL-safe secret (`secrets.token_urlsafe(32)`).
    - Backend stores only `sha256(callback_token)` in `generation_jobs.callback_token_hash`.
@@ -251,16 +243,16 @@ def compute_layout(nodes: list[dict], edges: list[dict]) -> list[dict]:
 ## 8. Running the Backend Locally
 
 ```bash
-# 1. Activate backend virtual environment
+# 1. Sync environment with uv
 cd backend
-.\venv\Scripts\activate
+uv sync
 
 # 2. Verify environment configuration (.env)
-# Ensure SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, DATABASE_URL, and REDIS_URL are populated.
+# Ensure SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, DATABASE_URL, REDIS_URL, and INTERNAL_SERVICE_KEY are populated.
 
 # 3. Run development server
-uvicorn main:app --reload --port 8000
+uv run uvicorn app.main:app --reload --port 8000
 
-# 4. Run full test suite
-pytest tests ..\llm\tests
+# 4. Run unit test suite
+uv run pytest tests/unit -q
 ```
