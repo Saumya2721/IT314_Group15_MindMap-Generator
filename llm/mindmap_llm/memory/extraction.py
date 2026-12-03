@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Sequence
 from uuid import UUID
 
@@ -23,6 +24,11 @@ from tracing import trace_span
 logger = logging.getLogger(__name__)
 
 _MAX_EXTRACTION_OUTPUT_TOKENS = 512
+
+_GLOBAL_SCOPE_RE = re.compile(
+    r"\b(global(?:ly)?|for\s+all\s+(?:my\s+)?(?:mind\s*)?maps?|across\s+all\s+maps?|all\s+future\s+maps?|always\s+prefer)\b",
+    re.IGNORECASE,
+)
 
 
 def build_memory_extraction_system_prompt() -> str:
@@ -104,6 +110,7 @@ async def extract_memories_from_interaction(
         existing_memories=existing_strs,
     )
 
+    candidates: list[ProposedMemory] = []
     try:
         response = await llm.generate(
             [Message(role="user", content=user_prompt)],
@@ -113,17 +120,14 @@ async def extract_memories_from_interaction(
         )
         raw_text = response.text or ""
         payload = extract_json_object(raw_text)
+        raw_memories = payload.get("memories", [])
+        for m in raw_memories:
+            try:
+                candidates.append(ProposedMemory.model_validate(m))
+            except Exception as parse_err:
+                logger.debug("Skipping invalid memory proposal candidate %s: %s", m, parse_err)
     except (JSONExtractionError, Exception) as exc:
-        logger.debug("Memory extraction LLM generation or JSON extraction failed: %s", exc)
-        return []
-
-    raw_memories = payload.get("memories", [])
-    candidates: list[ProposedMemory] = []
-    for m in raw_memories:
-        try:
-            candidates.append(ProposedMemory.model_validate(m))
-        except Exception as parse_err:
-            logger.debug("Skipping invalid memory proposal candidate %s: %s", m, parse_err)
+        logger.warning("Memory extraction LLM generation or JSON extraction failed: %s", exc)
 
     return deduplicate_and_filter_proposals(
         candidates,
@@ -168,15 +172,17 @@ async def extract_and_propose_memories_async(
             map_id,
         )
 
+        explicit_global = any(_GLOBAL_SCOPE_RE.search(inp) for inp in user_inputs if inp)
         stored_count = 0
         for p in proposals:
+            target_map_id = None if (explicit_global or p.kind != "decision") else map_id
             res = await memory_client.propose_memory(
                 user_id=user_id,
                 content=p.content,
                 memory_type=p.memory_type,
                 kind=p.kind,
                 importance=p.importance_score,
-                map_id=map_id if p.kind == "decision" else None,
+                map_id=target_map_id,
             )
             if res.stored:
                 stored_count += 1

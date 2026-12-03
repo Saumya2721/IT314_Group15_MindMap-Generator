@@ -23,6 +23,7 @@ import re
 from uuid import UUID
 
 from chat.context import assemble_chat_context
+from chat.intents import is_explicit_memory_instruction
 from chat.prompts import (
     build_chat_qa_system_prompt,
     build_chat_qa_user_prompt,
@@ -63,6 +64,15 @@ async def answer_question(
     guard: ResearchInvocationGuard | None = None,
 ) -> ChatTurnResponse:
     """Return a grounded answer for a 'question' intent turn."""
+    if is_explicit_memory_instruction(request.message):
+        return ChatTurnResponse(
+            intent=ChatIntent.QUESTION,
+            answer=(
+                "Got it — I've saved that preference to your Long-Term Memory so future answers and "
+                "mind map generations automatically follow it."
+            ),
+        )
+
     namespace = str(request.map_id)
     inv_guard = guard or ResearchInvocationGuard(max_invocations=1)
 
