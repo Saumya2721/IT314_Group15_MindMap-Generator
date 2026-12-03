@@ -61,7 +61,7 @@ This guide outlines rules, architectural constraints, and verification protocols
 
 ### H. Admin Role Guard & Zero-Content-SELECT Boundary (S3-DB1, S3-BE1, S3-BE2, S3-BE3)
 - All `/admin/*` routes must strictly depend on `require_admin_role()`. Any non-admin user must receive an immediate `403 Forbidden`.
-- **Absolute Content Privacy**: Administrative queries and routes must **never** perform `SELECT` queries on content tables (`mind_maps`, `nodes`, `edges`, `chat_messages`, `agent_memories`). Admin usage metrics must read exclusively from aggregate views (`admin_stats_view`).
+- **Absolute Content Privacy**: Administrative queries and routes must **never** perform `SELECT` queries on content tables (`mind_maps`, `nodes`, `edges`, `chat_messages`, `agent_memories`). Admin usage metrics must read exclusively from the aggregate views (`admin_platform_summary_v`, `admin_daily_activity_v`, `admin_top_users_v`, `admin_job_breakdown_v`, `admin_user_directory_v`).
 - **Audit Logging**: Every administrative action (suspension, unsuspension, deletion, config changes) must append an immutable record to `admin_audit_log` with actor ID, target user ID, action, and JSONB metadata.
 - **Bounded Vector Cleanup Outside DB TX & Cache Invalidation**: `DELETE /admin/users/{user_id}` must commit/exit its short DB transaction before enqueueing and polling Redis for `delete_account_map_vectors` (`12 * 0.2s`), updating completion/retry state in a subsequent short transaction, and suspend/unsuspend/delete mutations must invalidate `_PROFILE_CACHE` and token caches (`clear_profile_cache`, `clear_token_cache`).
 
@@ -73,7 +73,8 @@ This guide outlines rules, architectural constraints, and verification protocols
 - Rate limiting across generation, chat turns, and memory proposals must route through `app/services/rate_limiter.py`, which uses distributed Redis counters as the primary backend and automatically falls back (`NFR-07`) to its per-process in-memory sliding window when Redis raises an exception instead of failing with HTTP 503. Standalone in-memory-only limiters bypassing `rate_limiter.py` remain prohibited.
 
 ### K. Pipeline Dynamic Configuration (S3-BE8)
-- Runtime pipeline flags (`ENABLE_TWO_PASS`, `RESEARCH_ENGINE`, `IMAGE_EXTRACTOR`, model selection) are stored in `pipeline_runtime_config`.
+- Runtime pipeline flags (`ENABLE_TWO_PASS`, `RESEARCH_ENGINE`, `IMAGE_EXTRACTOR`, model selection) are stored in `public.pipeline_config` (`singleton`, `settings`).
+- For route and payload details, keep [`./api.md`](./api.md) synchronized with router changes.
 - Only admins may modify settings via `PATCH /admin/config`.
 - Workers fetch settings via `GET /internal/config` without database connections.
 
@@ -114,7 +115,7 @@ python -m ruff format --check .
 # 2. Linting (Must report 0 errors)
 python -m ruff check .
 
-# 3. Static Type Analysis (Must report 0 errors across 53 source files)
+# 3. Static Type Analysis (Must report 0 errors across app source files)
 python -m mypy app
 
 # 4. Unit Test Suite (Must report 100% passed)

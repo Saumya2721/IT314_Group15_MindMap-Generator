@@ -154,10 +154,10 @@ llm/
 ## Setup & Running
 
 ### 1. Prerequisites
-- Python 3.10+
+- Python 3.12+ (managed via `uv`)
 - Redis 6+ (for ARQ job queue)
 - Pinecone account & API key
-- LLM Provider API key (e.g. Groq, OpenAI, or compatible)
+- LLM & Embedding API keys (e.g., Google Gemini, Groq, OpenRouter, Cloudflare Workers AI, or local FastEmbed/HuggingFace)
 
 ### 2. Environment Configuration
 Copy `.env.example` to `.env` and fill in your keys:
@@ -165,23 +165,25 @@ Copy `.env.example` to `.env` and fill in your keys:
 cp .env.example .env
 ```
 
-Key environment variables:
+Key environment variables (see `.env.example` and [`llm/api.md`](./api.md)):
 - `REDIS_URL`: Connection string for Redis (e.g. `redis://localhost:6379`)
 - `PINECONE_API_KEY`: Pinecone API key
 - `PINECONE_INDEX`: Pinecone index name (default: `mindmap-chunks`)
-- `EMBEDDING_MODEL` & `EMBEDDING_DIMENSION`: Default is `intfloat/e5-large-v2` (1024 dimension)
-- `LLM_API_KEY`: Primary LLM API key
+- `EMBEDDING_PROVIDER` / `EMBEDDING_MODEL` & `EMBEDDING_DIMENSION`: E.g. `cloudflare` + `@cf/baai/bge-small-en-v1.5` (384 dimension, recommended in `.env.example`) or `huggingface` (`all-MiniLM-L6-v2`, 384 dimension)
+- `GOOGLE_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`: Configured LLM provider keys
+- `INTERNAL_SERVICE_KEY` / `BACKEND_BASE_URL`: Backend callback and `/internal/config` / `/internal/memory` auth
 
 ### 3. Initialize Pinecone Index
 Run once before first deployment to create the serverless Pinecone index with the matching vector dimension:
 ```bash
-python mindmap_llm/scripts/create_pinecone_index.py
+uv sync
+uv run python mindmap_llm/scripts/create_pinecone_index.py
 ```
 
 ### 4. Run the ARQ Worker
-Start the worker listening for generation tasks:
+Start the worker listening for generation, branch regeneration, chat turn, and vector cleanup tasks:
 ```bash
-arq mindmap_llm.worker.settings.WorkerSettings
+uv run arq mindmap_llm.worker.settings.WorkerSettings
 ```
 
 ### 5. Local Development Run (Without Redis)
@@ -217,7 +219,7 @@ Check the linked license before making API-derived content publicly available.
 
 Run the automated test suite:
 ```bash
-pytest
+uv run pytest tests -q
 ```
 
 All unit and integration tests run entirely in-process with **zero external dependencies**:

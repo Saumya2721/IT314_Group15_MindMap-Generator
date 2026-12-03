@@ -1,8 +1,8 @@
 # Relationship explanation — Mind Map Generator database
 
-Source of truth: the PostgreSQL catalog of a database built from `supabase/migrations` (final migration `20261015000000_sync_with_backend_contract.sql`), cross-checked against the backend and LLM code (automated cross-check: 886/886 checks passed).
+Source of truth: the PostgreSQL catalog of a database built from `supabase/migrations` (25 sequential migrations through `20261130000000_s3_audit_part1_integrity_and_rls.sql`), cross-checked against the backend and LLM code. See also [`supabase/api.md`](../../supabase/api.md).
 
-**Entities (11):** 9 application tables in schema `public` — `profiles`, `mind_maps`, `chat_threads`, `chat_messages`, `generation_jobs`, `seed_assets`, `nodes`, `edges`, `embeddings` — plus 2 Supabase-managed tables the app depends on, shown with dashed borders and only the columns the app uses: `auth.users` (Supabase Auth) and `storage.objects` (Supabase Storage). There is no separate authentication table.
+**Core Entities & Extensions:** The original v3 baseline documented below models 9 core application tables in schema `public` — `profiles`, `mind_maps`, `chat_threads`, `chat_messages`, `generation_jobs`, `seed_assets`, `nodes`, `edges`, `embeddings` — plus 2 Supabase-managed tables (`auth.users`, `storage.objects`). Subsequent Sprint 2 & Sprint 3 migrations expanded `public` to 17 tables (`map_snapshots`, `node_comments`, `map_comment_collaborators`, `agent_memories`, `admin_audit_log`, `pipeline_config`, `account_deletion_requests`, `pending_vector_cleanups`) and 6 database views (5 aggregate `admin_*` analytics views + `agent_memories_gdpr_export`); see the **Sprint 2 & 3 Schema Extensions** section below.
 
 **How to read cardinality:** "1 : 0..N" means one parent row relates to zero or more child rows, and each child row belongs to exactly one parent. "0..1" on the parent side means the child's foreign key is nullable (the child may have no parent).
 
@@ -18,12 +18,12 @@ Source of truth: the PostgreSQL catalog of a database built from `supabase/migra
 | 6 | mind_maps | generation_jobs | generation_jobs.map_id → mind_maps.id | 1 : 0..N | one-to-many | child mandatory; parent optional | CASCADE | Database FK | A map has any number of generation jobs (history). At most one generate/regenerate_full job can be pending/running per map (partial unique index). |
 | 7 | chat_messages | generation_jobs | generation_jobs.triggered_by_message_id → chat_messages.id | 0..1 : 0..N | one-to-many (optional parent) | child optional; parent optional | SET NULL | Database FK | The user chat message that started a job. Optional in the schema (SET NULL on delete); the backend always sets it for generate and regenerate jobs. |
 | 8 | generation_jobs | seed_assets | seed_assets.generation_job_id → generation_jobs.id | 1 : 0..N | one-to-many | child mandatory; parent optional | CASCADE | Database FK | The seed material (uploaded PDF/image text, or typed topic/ideas) a job generated from. Written by the backend when the LLM worker reports completion. |
-| 9 | storage.objects | seed_assets | seed_assets.storage_key → storage.objects.name | 0..1 : 0..1 | one-to-one (optional both sides) | child optional; parent optional | — | Application only (no FK) | For pdf/image seed assets, storage_key holds the object path in the private 'seed-assets' bucket. Set by backend/uploads/service.py; there is no foreign key, and deleting a map does not delete the file. Text seeds have no file (CHECK chk_seed_asset_storage). |
+| 9 | storage.objects | seed_assets | seed_assets.storage_key → storage.objects.name | 0..1 : 0..1 | one-to-one (optional both sides) | child optional; parent optional | — | Application only (no FK) | For uploaded file seed assets (PDF, image, DOCX, PPTX), storage_key holds the object path in the private 'seed-assets' bucket. Set by `backend/app/uploads/service.py`; deleting a map invokes `delete_map_storage_files` to clean Storage objects first before deleting the DB row. Text/URL seeds have no Storage file (`CHECK chk_seed_asset_storage`). |
 | 10 | generation_jobs | embeddings | embeddings.generation_job_id → generation_jobs.id | 1 : 0..N | one-to-many | child mandatory; parent optional | CASCADE | Database FK | Retrieval chunks recorded for a job. Table and repository helpers exist, but the current worker stores vectors only in Pinecone and no backend route writes this table. |
 | 11 | mind_maps | embeddings | embeddings.map_id → mind_maps.id | 1 : 0..N | one-to-many | child mandatory; parent optional | CASCADE | Database FK | Chunks belong to a map (Pinecone namespace = map_id). A trigger ensures the chunk's job belongs to the same map. |
 | 12 | mind_maps | nodes | nodes.map_id → mind_maps.id | 1 : 0..N | one-to-many | child mandatory; parent optional | CASCADE | Database FK | A mind map contains any number of nodes (concepts). |
 | 13 | generation_jobs | nodes | nodes.source_job_id → generation_jobs.id | 0..1 : 0..N | one-to-many (optional parent) | child optional; parent optional | SET NULL | Database FK | The job that produced a node. Optional: NULL for nodes added by hand on the canvas, or after the job is deleted (SET NULL). Trigger checks the job is on the same map. |
-| 14 | nodes | generation_jobs | generation_jobs.target_node_id → nodes.id | 0..1 : 0..N | one-to-many (optional parent) | child optional; parent optional | SET NULL (deferrable) | Database FK | For job_type = 'regenerate_node' only: the node being regenerated. Present in the schema, but the backend currently answers node regeneration with HTTP 501, so no such jobs are created. |
+| 14 | nodes | generation_jobs | generation_jobs.target_node_id → nodes.id | 0..1 : 0..N | one-to-many (optional parent) | child optional; parent optional | SET NULL (deferrable) | Database FK | For `job_type = 'regenerate_node'` only: the target node whose subtree is regenerated (`POST /api/maps/{id}/nodes/{node_id}/regenerate` and `POST /api/maps/{id}/nodes/{node_id}/branch`). |
 | 15 | mind_maps | edges | edges.map_id → mind_maps.id | 1 : 0..N | one-to-many | child mandatory; parent optional | CASCADE | Database FK | A mind map contains any number of edges. |
 | 16 | nodes | edges | edges.source_node_id → nodes.id | 1 : 0..N | one-to-many | child mandatory; parent optional | CASCADE | Database FK | Edge start node. In generated maps this is the parent concept. |
 | 17 | nodes | edges | edges.target_node_id → nodes.id | 1 : 0..N | one-to-many | child mandatory; parent optional | CASCADE | Database FK | Edge end node. In generated maps this is the child concept. |
@@ -46,13 +46,12 @@ Source of truth: the PostgreSQL catalog of a database built from `supabase/migra
 
 ## Inferred from application code (not enforced by the schema)
 
-- **seed_assets.storage_key → storage.objects.name** — the uploaded PDF/image is stored at `<user_id>/<map_id>/<job_id>/<n>_<file>` in the private `seed-assets` bucket (`backend/uploads/service.py`). No FK; deleting a map does not delete the file.
+- **seed_assets.storage_key → storage.objects.name** — uploaded files are stored at `<user_id>/<map_id>/<job_id>/<n>_<file>` in the private `seed-assets` bucket (`backend/app/uploads/service.py`). No FK; map/account deletion cleans up Storage objects via `delete_map_storage_files` and enqueues Pinecone namespace cleanup in `pending_vector_cleanups`.
 - **embeddings.pinecone_vector_id → Pinecone** — vectors live in the Pinecone index (namespace = map_id), outside PostgreSQL, so Pinecone is not drawn as an entity.
-- **Edges are directed parent → child, the map has a single root and no cycles** — enforced by the LLM worker (`llm/validation/schema.py`: single root, connected, acyclic), not by the database. The database only forbids self-loops and duplicates.
-- **Every generate/regenerate job has a trigger message** — the backend always sets `triggered_by_message_id`, but the column is nullable in the schema.
+- **Edges are directed parent → child, the map has a single root and no cycles** — enforced by the LLM worker (`llm/mindmap_llm/validation/schema.py`: single root, connected, acyclic) and backend graph validator (`backend/app/maps/routes.py` / `validator.py`). The database enforces unique `(source_node_id, target_node_id, label)` triples and no self-loops.
+- **Every generate/regenerate job has a trigger message** — the backend links `triggered_by_message_id` when initiated from chat/generation flows, while the column remains nullable in the schema.
 - **Profile is effectively mandatory (1:1)** — the FK alone allows a user without a profile (0..1); the database trigger creates it at sign-up.
-- **Schema present but not exercised by the current code** — `regenerate_node` jobs / `generation_jobs.target_node_id` (node regeneration returns HTTP 501); the `embeddings` table (repository helpers exist, but the worker writes vectors only to Pinecone); `mind_maps.description` and `is_public` (no route sets them yet); `nodes.width/height` and `edges.edge_data` (read by the API; set only by canvas edits).
-- **Deprecated column** — `embeddings.embedding vector(1536)` is kept for existing data, is always NULL for rows written by the current backend, and can be dropped with `supabase/manual/drop_legacy_pgvector_column.sql`.
+- **Active features & spare columns** — `regenerate_node` jobs / `generation_jobs.target_node_id` are actively used by branch/node regeneration; `embeddings.embedding vector(1536)` is deprecated/unused (kept for legacy compatibility and droppable via `supabase/manual/drop_legacy_pgvector_column.sql`); `mind_maps.description` and `is_public` exist in schema and search RPCs.
 
 ## Security (Row Level Security) — explained separately, not part of the ER model
 
@@ -77,4 +76,12 @@ Subsequent sprint iterations extended the database schema to support snapshots, 
    - Append-only audit trail recording administrative actions (`action text`, `target_user_id uuid`, `metadata jsonb`).
 4. **Role-Based Authentication Extension (`profiles` table — S3-DB1):**
    - Added `role text NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin'))`.
-   - Added `suspended_at timestamp with time zone` to support immediate user suspension.
+   - Added `suspended_at timestamp with time zone` to support immediate user suspension and active-account RLS gating (`is_active_account()`).
+5. **Node Comments & Collaborators (`node_comments`, `map_comment_collaborators`):**
+   - Stores threaded annotations attached to `nodes.id` with map-consistent triggers and owner/collaborator access control.
+6. **Runtime Pipeline Config (`pipeline_config`):**
+   - Singleton row (`singleton boolean PRIMARY KEY DEFAULT true`) storing dynamic JSONB settings (`ENABLE_TWO_PASS`, `RESEARCH_ENGINE`, `IMAGE_EXTRACTOR`, model selection) updated via `/admin/config`.
+7. **Account Deletion & Vector Cleanup (`account_deletion_requests`, `pending_vector_cleanups`):**
+   - Tracks auditable account deletions and guarantees retryable Pinecone namespace removal via the ARQ worker (`delete_account_map_vectors`).
+8. **Aggregate Analytics & GDPR Views:**
+   - 5 privacy-safe aggregate views (`admin_platform_summary_v`, `admin_daily_activity_v`, `admin_top_users_v`, `admin_job_breakdown_v`, `admin_user_directory_v`) plus `agent_memories_gdpr_export`.

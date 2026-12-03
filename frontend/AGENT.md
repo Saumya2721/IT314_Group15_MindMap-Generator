@@ -65,7 +65,8 @@ This guide outlines rules, architectural constraints, and verification protocols
 - The Admin UI must render aggregate telemetry and user accounts only, never displaying user mind map titles, node labels, or chat queries.
 
 ### H. Long-Term Memory Sovereignty & Export (S3-FE2)
-- The `/memory` interface must allow users to view, toggle disabled state, delete, and export their own memories as a GDPR JSON bundle via `memoryService.exportMemories()`.
+- The `/memory` interface must allow users to view, toggle disabled state, delete, and export their own memories as a GDPR JSON bundle via `memoryService.exportAllMemories()`.
+- Keep frontend service contracts aligned with [`frontend/api.md`](./api.md) and [`backend/api.md`](../backend/api.md).
 - No user can access or view another user's memory records.
 
 ### I. Multi-Modal Intake & SSRF Validation (S3-FE4, S3-FE5)
