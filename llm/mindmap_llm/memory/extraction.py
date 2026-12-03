@@ -30,6 +30,7 @@ _GLOBAL_SCOPE_RE = re.compile(
     re.IGNORECASE,
 )
 
+
 def build_memory_extraction_system_prompt() -> str:
     """Build system prompt directing the LLM to identify durable user memories."""
     return (
