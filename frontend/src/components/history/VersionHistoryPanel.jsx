@@ -5,8 +5,17 @@ import '@xyflow/react/dist/style.css'
 import { adaptBackendGraphToFlow } from '../../utils/graphAdapter'
 import { formatRelativeTime } from '../../utils/formatters'
 import { mindMapService } from '../../services/mindMapService'
+import { RootNode } from '../canvas/nodes/RootNode'
+import { BranchNode } from '../canvas/nodes/BranchNode'
+import { ConceptNode } from '../canvas/nodes/ConceptNode'
 import { Button } from '../common/Button'
 import './VersionHistoryPanel.css'
+
+const PREVIEW_NODE_TYPES = {
+  rootNode: RootNode,
+  branchNode: BranchNode,
+  conceptNode: ConceptNode,
+}
 
 const TRIGGER_LABELS = {
   initial_generation: 'Initial Generation',
@@ -38,6 +47,7 @@ function SnapshotFlowPreview({ snapshotData }) {
         <ReactFlow
           nodes={flowNodes}
           edges={flowEdges}
+          nodeTypes={PREVIEW_NODE_TYPES}
           nodesDraggable={false}
           nodesConnectable={false}
           elementsSelectable={false}
@@ -168,7 +178,12 @@ export function VersionHistoryPanel({
       return
     }
     const current = sorted.find((s) => s && s.id === previewId)
-    if (current?.snapshot_data?.nodes && current.snapshot_data.nodes.length > 0) {
+    const hasNodes =
+      Array.isArray(current?.snapshot_data?.nodes) && current.snapshot_data.nodes.length > 0
+    const hasEdges =
+      Array.isArray(current?.snapshot_data?.edges) && current.snapshot_data.edges.length > 0
+    const expectsEdges = (current?.edges_count ?? 0) > 0
+    if (hasNodes && (!expectsEdges || hasEdges)) {
       setDetailSnapshotData(current.snapshot_data)
       setDetailLoading(false)
       return
