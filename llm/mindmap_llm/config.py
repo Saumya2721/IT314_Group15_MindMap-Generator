@@ -93,8 +93,26 @@ class DecisionModelConfig:
 
     enabled: bool = field(default_factory=lambda: _get_bool("DECISION_MODEL_ENABLED", False))
     provider: str = field(default_factory=lambda: os.environ.get("DECISION_MODEL_PROVIDER", "jev"))
-    api_key: str = field(default_factory=lambda: os.environ.get("TYPESAFE_API_KEY", ""))
-    api_base: str = field(default_factory=lambda: os.environ.get("TYPESAFE_API_BASE", "https://api.typesafe.ai/v1"))
+    api_key: str = field(
+        default_factory=lambda: (
+            os.environ.get("TYPESAFE_API_KEY")
+            or os.environ.get("DECISION_MODEL_API_KEY")
+            or os.environ.get("OPENROUTER_API_KEY")
+            or ""
+        )
+    )
+    api_base: str = field(
+        default_factory=lambda: (
+            os.environ.get("TYPESAFE_API_BASE")
+            or os.environ.get("DECISION_MODEL_API_BASE")
+            or "https://openrouter.ai/api/alpha/decisions"
+        )
+    )
+    model: str = field(
+        default_factory=lambda: (
+            os.environ.get("DECISION_MODEL_MODEL") or os.environ.get("JEV_MODEL") or "typesafe/jev-1.14"
+        )
+    )
     request_timeout_s: float = field(default_factory=lambda: _get_float("DECISION_MODEL_TIMEOUT_S", 3.0))
 
 

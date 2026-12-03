@@ -145,6 +145,7 @@ def get_decision_model(settings: Settings, llm_fallback: LLMProvider) -> SafeDec
                     api_key=settings.decision_model.api_key,
                     api_base=settings.decision_model.api_base,
                     timeout_s=settings.decision_model.request_timeout_s,
+                    model=settings.decision_model.model,
                 )
             else:
                 logger.warning("Unknown DECISION_MODEL_PROVIDER=%r, skipping", provider)

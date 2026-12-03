@@ -1,6 +1,6 @@
 # Relationship explanation — Mind Map Generator database
 
-Source of truth: the PostgreSQL catalog of a database built from `supabase/migrations` (25 sequential migrations through `20261130000000_s3_audit_part1_integrity_and_rls.sql`), cross-checked against the backend and LLM code. See also [`supabase/api.md`](../../supabase/api.md).
+Source of truth: the PostgreSQL catalog of a database built from `supabase/migrations` (25 sequential migrations through `20261130000000_s3_audit_part1_integrity_and_rls.sql`), cross-checked against the backend and LLM code. See also [`supabase/api.md`](../../../supabase/api.md).
 
 **Core Entities & Extensions:** The original v3 baseline documented below models 9 core application tables in schema `public` — `profiles`, `mind_maps`, `chat_threads`, `chat_messages`, `generation_jobs`, `seed_assets`, `nodes`, `edges`, `embeddings` — plus 2 Supabase-managed tables (`auth.users`, `storage.objects`). Subsequent Sprint 2 & Sprint 3 migrations expanded `public` to 17 tables (`map_snapshots`, `node_comments`, `map_comment_collaborators`, `agent_memories`, `admin_audit_log`, `pipeline_config`, `account_deletion_requests`, `pending_vector_cleanups`) and 6 database views (5 aggregate `admin_*` analytics views + `agent_memories_gdpr_export`); see the **Sprint 2 & 3 Schema Extensions** section below.
 

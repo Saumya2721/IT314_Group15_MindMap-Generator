@@ -4,7 +4,7 @@ Reference specification for PostgreSQL tables, RPC functions, analytical views, 
 
 Companion docs:
 - [`README.md`](./README.md) — Migration index (`25` migrations), pgTAP test suites (`14` files), and deployment instructions.
-- [`../docs/database_er_diagram/relationship_explanation.md`](../docs/database_er_diagram/relationship_explanation.md) — Entity-relationship catalog and constraints.
+- [`../docs/Design-Documentation/database_er_diagram/relationship_explanation.md`](../docs/Design-Documentation/database_er_diagram/relationship_explanation.md) — Entity-relationship catalog and constraints.
 
 ---
 

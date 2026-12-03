@@ -34,11 +34,10 @@ _INTENT_LABELS: list[str] = [e.value for e in ChatIntent]
 
 # ---------------------------------------------------------------------------
 # Flag: set True to attempt Jev classify before the LLM fallback.
-# When Jev is healthy this saves ~300-500 ms of LLM latency.
-# Set False because jevai.org currently returns 502 Bad Gateway.
-# Toggle to True when Jev service is restored.
+# Uses OpenRouter Decisions API (/api/alpha/decisions) when configured,
+# with SafeDecisionModel falling back automatically to the LLM on errors.
 # ---------------------------------------------------------------------------
-_USE_JEV_CLASSIFY: bool = False
+_USE_JEV_CLASSIFY: bool = True
 
 # ---------------------------------------------------------------------------
 # Fast-path regexes
