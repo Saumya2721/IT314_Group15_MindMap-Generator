@@ -123,7 +123,7 @@ class JevDecisionModel(DecisionModel):
                 resp = await self._client.get("https://openrouter.ai/api/v1/models")
                 return resp.status_code == 200
             if self._is_jevai_host():
-                resp = await self._client.get("/api/v1/decisions")
+                resp = await self._client.get(self._resolve_endpoint())
                 return resp.status_code in (200, 405)
             endpoint = "/models" if self._api_base.endswith("/v1") else "/v1/models"
             resp = await self._client.get(endpoint)

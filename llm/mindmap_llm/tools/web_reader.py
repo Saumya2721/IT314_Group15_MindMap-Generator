@@ -15,6 +15,7 @@ import ipaddress
 import logging
 import socket
 import urllib.parse
+from html import unescape
 from html.parser import HTMLParser
 from typing import Any
 
@@ -236,7 +237,6 @@ def html_to_markdown(html_content: str, base_url: str | None = None) -> tuple[st
         return "", None
 
     if lxml is None:
-        import html.parser
         import re
 
         parser = _SimpleHTMLToMarkdownParser()
@@ -255,7 +255,7 @@ def html_to_markdown(html_content: str, base_url: str | None = None) -> tuple[st
         doc = lxml.html.fromstring(html_content)
     except Exception as exc:
         logger.warning("Failed to parse HTML with lxml (%s), falling back to raw text", exc)
-        return html.unescape(html_content).strip(), None
+        return unescape(html_content).strip(), None
 
     title: str | None = None
     title_el = doc.find(".//title")
