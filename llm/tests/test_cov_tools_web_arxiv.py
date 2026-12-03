@@ -384,7 +384,7 @@ async def test_arxiv_tool_spec_timeout_and_fallbacks(monkeypatch):
 
     tool._last_request_ts = _time.monotonic()
 
-    call_log: list[str] = []
+    requested_hosts: list[str] = []
 
     class _ClientAllEmpty:
         def __init__(self, *a, **k):
@@ -397,10 +397,12 @@ async def test_arxiv_tool_spec_timeout_and_fallbacks(monkeypatch):
             return False
 
         async def get(self, url, **kwargs):
-            call_log.append(url)
-            if "export.arxiv.org" in url:
+            request_url = httpx.URL(url)
+            host = request_url.host
+            requested_hosts.append(host)
+            if host == "export.arxiv.org":
                 return _resp(url, text="<not-valid-xml")
-            if "openalex.org" in url:
+            if host == "api.openalex.org":
                 return _resp(
                     url,
                     json_data={
@@ -411,7 +413,7 @@ async def test_arxiv_tool_spec_timeout_and_fallbacks(monkeypatch):
                         ]
                     },
                 )
-            if "crossref.org" in url:
+            if host == "api.crossref.org":
                 return _resp(
                     url,
                     json_data={
@@ -424,7 +426,7 @@ async def test_arxiv_tool_spec_timeout_and_fallbacks(monkeypatch):
                         }
                     },
                 )
-            if "europepmc" in url:
+            if host == "www.ebi.ac.uk" and request_url.path == "/europepmc/webservices/rest/search":
                 return _resp(
                     url,
                     json_data={
@@ -448,6 +450,7 @@ async def test_arxiv_tool_spec_timeout_and_fallbacks(monkeypatch):
     assert results[0].metadata["year"] is None
     assert results[1].source_url == "https://europepmc.org/article/MED/99999"
     assert results[1].metadata["year"] == 2023
+    assert requested_hosts == ["export.arxiv.org", "api.openalex.org", "api.crossref.org", "www.ebi.ac.uk"]
     assert sleep_calls
 
     # 2. Non-list payloads across fallbacks -> any_fallback_ok returns []
@@ -462,7 +465,7 @@ async def test_arxiv_tool_spec_timeout_and_fallbacks(monkeypatch):
             return False
 
         async def get(self, url, **kwargs):
-            if "export.arxiv.org" in url:
+            if httpx.URL(url).host == "export.arxiv.org":
                 return _resp(url, status_code=500, text="err")
             return _resp(
                 url, json_data={"results": "bad", "message": {"items": "bad"}, "resultList": {"result": "bad"}}

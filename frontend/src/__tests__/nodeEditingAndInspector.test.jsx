@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import React from 'react'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { NodeInspector } from '../components/canvas/NodeInspector'
 import { BranchNode } from '../components/canvas/nodes/BranchNode'
@@ -152,7 +152,8 @@ it('normalizes source records and reveals the attribution links and tooltip', ()
   const badge = screen.getByRole('img', { name: /Source: Wikipedia/ })
   fireEvent.mouseEnter(badge)
   act(() => vi.advanceTimersByTime(300))
-  expect(screen.getByRole('tooltip').textContent).toMatch(/en.wikipedia.org/)
+  const tooltip = screen.getByRole('tooltip')
+  expect(within(tooltip).getByText('— en.wikipedia.org/wiki/Ecology')).toBeTruthy()
   const clickWithoutNavigation = (e) => e.preventDefault()
   const link = screen.getByRole('link', { name: 'Open source: ' + wiki })
   const license = screen.getByRole('link', { name: /Creative Commons/ })
@@ -160,7 +161,7 @@ it('normalizes source records and reveals the attribution links and tooltip', ()
   license.addEventListener('click', clickWithoutNavigation)
   fireEvent.click(link)
   fireEvent.click(license)
-  expect(license.getAttribute('href')).toContain('creativecommons.org')
+  expect(license.getAttribute('href')).toBe('https://creativecommons.org/licenses/by-sa/4.0/')
   fireEvent.mouseLeave(badge)
   expect(screen.queryByRole('tooltip')).toBeNull()
   rerender(
