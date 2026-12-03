@@ -320,6 +320,11 @@ The system shall provide a QA/Tester with access to a test environment separate 
 
 **Stakeholder:** QA / Tester
 
+**Implementation Status:** Not Implemented
+
+**Implementation Note:**
+The current implementation focuses on the core application workflows. A dedicated QA environment separated from production data was not included in the current implementation scope.
+
 ### FR-33 - Execute Test Cases
 
 **Requirement:**
@@ -327,12 +332,22 @@ The system shall allow a QA/Tester to execute predefined test cases against gene
 
 **Stakeholder:** QA / Tester
 
+**Implementation Status:** Not Implemented
+
+**Implementation Note:**
+The project maintains testing activities and related testing documentation separately. However, an integrated facility for QA/Testers to execute predefined test cases and record pass/fail results within the application was not included in the current implementation scope.
+
 ### FR-34 - Access Error Logs
 
 **Requirement:**
 The system shall log errors and exceptions in a form a QA/Tester can access to file defect reports.
 
 **Stakeholder:** QA / Tester
+
+**Implementation Status:** Not Implemented
+
+**Implementation Note:**
+A dedicated interface for QA/Testers to access application error logs and use them for defect reporting was not included in the current implementation scope.
 
 ---
 
