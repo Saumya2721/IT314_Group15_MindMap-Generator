@@ -87,6 +87,30 @@ _EXPLAIN_CONVERSATIONAL_RE = re.compile(
     re.IGNORECASE,
 )
 
+_MAP_ACTION_EXCLUSION_RE = re.compile(
+    r"\b(generate\s+again|re-?generate|redo|rebuild|re-?create|"
+    r"sub-?branches?|add\s+(?:a\s+|an\s+|the\s+)?(?:new\s+)?(?:node|edge|branch)|"
+    r"delete\s+(?:the\s+)?(?:node|edge|branch)|create\s+(?:a\s+|an\s+)?(?:node|edge|branch)|"
+    r"rename\s+(?:the\s+)?(?:node|branch)|expand\s+(?:the\s+)?(?:node|branch))\b",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_MEMORY_RE = re.compile(
+    r"^(?:please\s+)?(?:remember|memorize|save|store|note)\b|"
+    r"\b(?:remember\s+(?:that\s+i|my|this)|always\s+remember|"
+    r"save\s+(?:this|my)\s+(?:global\s+)?(?:learning\s+)?(?:preference|memory|profile)|"
+    r"add\s+(?:this|my)\s+(?:preference|fact|profile)\s+to\s+(?:long[- ]?term\s+)?memory)\b",
+    re.IGNORECASE,
+)
+
+
+def is_explicit_memory_instruction(message: str) -> bool:
+    """Return True when the user is explicitly asking to store a preference/fact, not mutate the map."""
+    clean = (message or "").strip()
+    if not clean or _MAP_ACTION_EXCLUSION_RE.search(clean):
+        return False
+    return bool(_EXPLICIT_MEMORY_RE.search(clean))
+
 
 def _matches_node_regeneration(message: str, map_snapshot: MapSnapshot) -> bool:
     """Check if the user is asking to regenerate/redo/expand a known node on the map."""
@@ -121,8 +145,8 @@ regen_whole: The user wants a fresh version of the entire map. General preferenc
 regen_node: The user wants one existing branch or node regenerated or expanded, leaving its
 specific edits up to the assistant. "Exppand the Storage branch and explain the additions" -> regen_node
 
-question: The requested result is an answer, explanation, or instructions for the user.
-"How do I add more subbranches?" or "Expand on your explanation of Storage" -> question
+question: The requested result is an answer, explanation, or instructions for the user, or a request to remember personal/global preferences without editing the current map.
+"How do I add more subbranches?" or "Expand on your explanation of Storage" or "Remember my learning preference for all mind maps" -> question
 
 small_talk: The message is solely a greeting, thanks, farewell, or casual chatter.
 
@@ -173,6 +197,10 @@ async def classify_intent(
     if _SMALL_TALK_RE.match(clean_msg):
         logger.info("Deterministic intent match: SMALL_TALK for message %r", clean_msg)
         return ChatIntent.SMALL_TALK
+
+    if is_explicit_memory_instruction(clean_msg):
+        logger.info("Deterministic intent match: QUESTION (explicit memory instruction) for message %r", clean_msg)
+        return ChatIntent.QUESTION
 
     # ── 2. Contextual decision model classification ──────────────────────────
     node_summary = ", ".join(n.label for n in map_snapshot.nodes[:15])

@@ -30,6 +30,9 @@ logger = logging.getLogger(__name__)
 # Max memories to inject per prompt; top-k by relevance score
 _DEFAULT_TOP_K = 5
 
+# Hold strong references to background extraction tasks so Python GC never drops them mid-flight
+_BACKGROUND_TASKS: set[asyncio.Task[int]] = set()
+
 
 async def retrieve_and_inject_memories(
     *,
@@ -102,8 +105,8 @@ def fire_and_forget_memory_extraction(
     user_inputs: list[str],
     interaction_summary: str = "",
     existing_memories: Sequence[str | UserMemory] | None = None,
-) -> asyncio.Task | None:
-    """Schedule async memory extraction as a background fire-and-forget task.
+) -> asyncio.Task[int] | None:
+    """Schedule async memory extraction as a tracked background task.
 
     Returns the asyncio.Task or None if skipped (no user_id or base_url).
     The task will not propagate exceptions to the caller.
@@ -113,7 +116,7 @@ def fire_and_forget_memory_extraction(
 
     client = MemoryClient(base_url=callback_base_url, token=callback_token, job_id=job_id)
 
-    async def _run() -> None:
+    async def _run() -> int:
         try:
             count = await extract_and_propose_memories_async(
                 llm=llm,
@@ -125,9 +128,14 @@ def fire_and_forget_memory_extraction(
                 existing_memories=existing_memories,
             )
             logger.info("Memory extraction complete: %d stored for user %s", count, user_id)
+            return count
         except Exception as exc:
             logger.warning("Background memory extraction task raised: %s", exc)
+            return 0
         finally:
             await client.aclose()
 
-    return asyncio.create_task(_run())
+    task = asyncio.create_task(_run())
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
+    return task

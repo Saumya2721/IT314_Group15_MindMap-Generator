@@ -17,6 +17,8 @@ callback.fail() before the task returns.
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import logging
 import sys
 import traceback
@@ -50,6 +52,20 @@ from tracing import annotate_current_span, trace_span
 from worker.files import fetch_all
 
 logger = logging.getLogger(__name__)
+
+
+async def _await_memory_extraction(mem_task: Any, *, timeout_s: float = 12.0) -> int | None:
+    """Await memory extraction task with a bounded timeout without ever failing the main job."""
+    if not inspect.isawaitable(mem_task):
+        return None
+    try:
+        return await asyncio.wait_for(asyncio.shield(mem_task), timeout=timeout_s)
+    except TimeoutError:
+        logger.warning("Memory extraction did not finish within %.1fs; continuing in background", timeout_s)
+        return None
+    except Exception as exc:
+        logger.warning("Memory extraction await raised: %s", exc)
+        return None
 
 
 @trace_span("generate_mindmap", run_type="chain")
@@ -177,11 +193,11 @@ async def generate_mindmap(ctx: dict, request_payload: dict) -> dict:
         )
         await _send_terminal(callback, result)
     else:
-        await _send_terminal(callback, result)
-        # S3-L3: Fire-and-forget background memory extraction after successful generation.
+        # S3-L3: Extract and persist durable user memories before marking the job complete
+        # so navigating to /memory right after completion shows newly saved items.
         if result.status == "completed" and request.user_id:
-            user_inputs = [s for s in [request.topic, request.ideas] if s]
-            fire_and_forget_memory_extraction(
+            user_inputs = [s for s in [request.topic, request.ideas, request.regeneration_instruction] if s]
+            mem_task = fire_and_forget_memory_extraction(
                 llm=deps.llm,
                 callback_base_url=request.callback_base_url,
                 callback_token=request.callback_token,
@@ -192,6 +208,8 @@ async def generate_mindmap(ctx: dict, request_payload: dict) -> dict:
                 interaction_summary=f"Generated mind map on: {gen_query}",
                 existing_memories=retrieved_memories,
             )
+            await _await_memory_extraction(mem_task)
+        await _send_terminal(callback, result)
     finally:
         await callback.aclose()
 
@@ -468,17 +486,10 @@ async def chat_turn_task(ctx: dict, request_payload: dict) -> dict:
         except Exception as summ_err:
             logger.warning("Conversation summarization during chat turn failed: %s", summ_err)
 
-        await callback.complete_chat(
-            map_id=request.map_id,
-            assistant_message=assistant_message,
-            summary=effective_summary,
-            action_proposal=action_proposal_dict,
-            cited_node_ids=response.cited_node_ids,
-            source_refs=response.source_refs,
-        )
-        # S3-L3: Fire-and-forget background memory extraction after chat turn.
+        # S3-L3: Extract and persist user memories before completing chat turn so /memory
+        # immediately reflects explicit preferences/facts after the reply arrives.
         if chat_user_id:
-            fire_and_forget_memory_extraction(
+            mem_task = fire_and_forget_memory_extraction(
                 llm=deps.llm,
                 callback_base_url=request.callback_base_url,
                 callback_token=request.callback_token,
@@ -489,6 +500,16 @@ async def chat_turn_task(ctx: dict, request_payload: dict) -> dict:
                 interaction_summary=assistant_message[:300] if assistant_message else "",
                 existing_memories=chat_retrieved_memories,
             )
+            await _await_memory_extraction(mem_task)
+
+        await callback.complete_chat(
+            map_id=request.map_id,
+            assistant_message=assistant_message,
+            summary=effective_summary,
+            action_proposal=action_proposal_dict,
+            cited_node_ids=response.cited_node_ids,
+            source_refs=response.source_refs,
+        )
         return response.model_dump(mode="json")
     except Exception as exc:  # noqa: BLE001 - catch-all for terminal failure reporting
         logger.exception("job %s: unhandled exception during chat turn", job_id)
