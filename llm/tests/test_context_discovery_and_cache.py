@@ -146,3 +146,86 @@ async def test_research_cache_user_isolation_get_and_set():
     # Anonymous user MUST get a miss
     miss_anon = await cache.get(private_tool, query, user_id=None)
     assert miss_anon is None
+
+
+@pytest.mark.parametrize(
+    ("provider", "base", "endpoint", "field"),
+    [
+        ("openrouter", None, "https://openrouter.ai/api/v1/models", "context_length"),
+        ("openai", "https://openrouter.ai/api/v1", "https://openrouter.ai/api/v1/models", "context_length"),
+        ("groq", None, "https://api.groq.com/openai/v1/models", "context_window"),
+    ],
+)
+@pytest.mark.parametrize("outcome", ["ok", "unavailable", "invalid", "transport"])
+def test_http_model_discovery_validates_result_and_caches_with_provider_ttl(
+    monkeypatch, provider, base, endpoint, field, outcome
+):
+    from types import SimpleNamespace
+
+    import httpx
+    from orchestration import context_discovery
+
+    reset_model_context_cache()
+    model = f"fixture-{provider}"
+    calls = []
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(context_discovery, "time", SimpleNamespace(monotonic=lambda: clock.now))
+
+    def handle(request):
+        calls.append(request)
+        if outcome == "transport":
+            raise httpx.ReadTimeout("provider timeout", request=request)
+        if outcome == "unavailable":
+            return httpx.Response(503)
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": "another-model", field: 95_000},
+                    {"id": model, field: 32_768 if outcome == "ok" else "invalid"},
+                ]
+            },
+        )
+
+    client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: client(transport=httpx.MockTransport(handle), **kwargs))
+    options = {"api_key": "fixture-key", "api_base": base}
+    expected = 32_768 if outcome == "ok" else DEFAULT_FALLBACK_CONTEXT_WINDOW
+    assert get_model_context_window(model, provider, **options) == expected
+    assert str(calls[0].url) == endpoint
+    assert calls[0].headers["Authorization"] == "Bearer fixture-key"
+
+    clock.now += 61
+    assert get_model_context_window(model, provider, **options) == expected
+    assert len(calls) == (1 if outcome == "ok" else 2)
+    reset_model_context_cache()
+
+
+def test_openrouter_probe_with_no_credentials_does_not_access_http(monkeypatch):
+    from orchestration.context_discovery import probe_openrouter_context_window
+
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    with patch("httpx.Client") as client:
+        assert probe_openrouter_context_window("test-model") is None
+    client.assert_not_called()
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_gemini_probe_uses_sdk_import_and_cleans_model_prefix(monkeypatch, fails):
+    import sys
+    from types import SimpleNamespace
+
+    import google
+    from orchestration.context_discovery import probe_gemini_context_window
+
+    monkeypatch.delitem(sys.modules, "google.genai", raising=False)
+    sdk = MagicMock()
+    monkeypatch.setattr(google, "genai", sdk, raising=False)
+    get_model = sdk.Client.return_value.models.get
+    if fails:
+        get_model.side_effect = RuntimeError("metadata unavailable")
+    else:
+        get_model.return_value = SimpleNamespace(input_token_limit=98_304)
+    assert probe_gemini_context_window("models/fixture-vision", "test-key") == (None if fails else 98_304)
+    sdk.Client.assert_called_once_with(api_key="test-key")
+    get_model.assert_called_once_with(model="fixture-vision")

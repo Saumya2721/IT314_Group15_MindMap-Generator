@@ -294,3 +294,104 @@ def test_registry_integration_image_with_vision_and_chunker():
     assert any(
         "Cloud Architecture" in (c.section_path or "") or "Ingestion Pipeline" in (c.section_path or "") for c in chunks
     )
+
+
+@pytest.mark.parametrize(
+    ("header", "mime"),
+    [
+        (b"\x89PNG\r\n\x1a\n", "image/png"),
+        (b"\xff\xd8\xff", "image/jpeg"),
+        (b"RIFF0000WEBP", "image/webp"),
+        (b"GIF89a", "image/gif"),
+        (b"BM", "image/bmp"),
+        (b"II*\x00", "image/tiff"),
+        (b"MM\x00*", "image/tiff"),
+        (b"unknown signature", "image/png"),
+    ],
+)
+def test_image_mime_sniffing(header, mime):
+    from ingestion.extractors.image import sniff_image_mime
+
+    assert sniff_image_mime(header) == mime
+
+
+def test_tesseract_ocr_receives_verified_image_and_trims_output():
+    from ingestion.extractors.image import extract_text_with_tesseract
+
+    with patch("pytesseract.image_to_string", return_value="  Photosynthesis\n") as ocr:
+        assert extract_text_with_tesseract(_create_sample_image()) == "Photosynthesis"
+        assert ocr.call_args.args[0].size == (100, 100)
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [(None, "isn't a readable image"), ("open", "Couldn't open this image"), ("ocr", "OCR failed on this image")],
+)
+def test_ocr_errors_have_image_specific_messages(failure, expected):
+    from ingestion.extractors.image import extract_text_with_tesseract
+
+    if failure == "open":
+        with patch("PIL.Image.open", side_effect=OSError("decode failed")):
+            with pytest.raises(SeedExtractionError, match=expected):
+                extract_text_with_tesseract(b"image")
+    elif failure == "ocr":
+        with patch("pytesseract.image_to_string", side_effect=RuntimeError("OCR unavailable")):
+            with pytest.raises(SeedExtractionError, match=expected):
+                extract_text_with_tesseract(_create_sample_image())
+    else:
+        with pytest.raises(SeedExtractionError, match=expected):
+            extract_text_with_tesseract(b"not an image")
+
+
+@pytest.mark.parametrize("all_fail", [False, True])
+def test_gemini_retries_each_available_model_without_repeating_the_requested_model(all_fail):
+    primary = "gemini-3.5-flash"
+    failure = RuntimeError("model unavailable")
+    sdk = MagicMock()
+    generate = sdk.Client.return_value.models.generate_content
+    generate.side_effect = (
+        [RuntimeError("capacity"), RuntimeError("timeout"), failure]
+        if all_fail
+        else [RuntimeError("capacity"), MagicMock(text="  Diagram labels  ")]
+    )
+    with patch.dict("sys.modules", {"google.genai": sdk, "google.genai.types": sdk.types}):
+        if all_fail:
+            with pytest.raises(RuntimeError) as raised:
+                extract_text_with_gemini(b"image", "image/webp", primary, "mock-key")
+            assert raised.value is failure
+        else:
+            assert extract_text_with_gemini(b"image", "image/webp", primary, "mock-key") == "Diagram labels"
+    expected = [primary, "gemini-3.6-flash"] + (["gemini-3.8-flash"] if all_fail else [])
+    assert [call.kwargs["model"] for call in generate.call_args_list] == expected
+
+
+def test_openrouter_image_metadata_is_inferred_and_ocr_skips_nonempty_response():
+    with (
+        patch(
+            "ingestion.extractors.image.extract_text_with_openrouter", return_value="  ## Forest Structure  "
+        ) as vision,
+        patch("ingestion.extractors.image.extract_text_with_tesseract") as ocr,
+    ):
+        result = extract_text_from_image(_create_sample_image("GIF"), extractor="OPENROUTER")
+    assert result == "## Forest Structure"
+    assert vision.call_args.kwargs["mime_type"] == "image/gif"
+    ocr.assert_not_called()
+
+
+def test_openrouter_missing_key_fails_before_http():
+    with patch("httpx.Client") as client:
+        with pytest.raises(ValueError, match="OPENROUTER_API_KEY"):
+            extract_text_with_openrouter(b"image", "image/png", "model", "")
+    client.assert_not_called()
+
+
+def test_primary_image_validation_wraps_decoder_failure():
+    with patch("PIL.Image.open", side_effect=OSError("decoder failed")):
+        with pytest.raises(SeedExtractionError, match="Couldn't open this image: decoder failed"):
+            extract_text_from_image(b"image")
+
+
+def test_ocr_failure_does_not_return_an_empty_seed():
+    with patch("ingestion.extractors.image.extract_text_with_tesseract", side_effect=OSError("OCR unavailable")):
+        with pytest.raises(SeedExtractionError, match="No readable text was found"):
+            extract_text_from_image(_create_sample_image(), extractor="tesseract")

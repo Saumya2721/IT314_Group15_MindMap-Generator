@@ -197,3 +197,122 @@ def test_registry_wires_openalex_api_key_to_arxiv_tool():
         wrapped = registry["arxiv_search"]
         inner = getattr(wrapped, "_tool", wrapped)
         assert getattr(inner, "_openalex_api_key", "") == "test-oa-key"
+
+
+@pytest.mark.asyncio
+async def test_empty_query_is_skipped_and_throttled_queries_respect_the_remaining_budget(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from tools import arxiv_tool
+
+    requests = []
+
+    async def handler(url, params=None, headers=None):
+        requests.append(params["search_query"])
+        return httpx.Response(
+            200, text='<feed xmlns="http://www.w3.org/2005/Atom"/>', request=httpx.Request("GET", url)
+        )
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: _MockTransportClient(handler))
+    sleep = AsyncMock()
+    monkeypatch.setattr(arxiv_tool, "asyncio", SimpleNamespace(Lock=arxiv_tool.asyncio.Lock, sleep=sleep))
+    monkeypatch.setattr(arxiv_tool, "time", SimpleNamespace(monotonic=lambda: 10.0))
+    tool = ArxivTool(min_interval_s=3.0)
+    assert tool.spec.input_schema["required"] == ["query"]
+    assert await tool.invoke(query=" , ; ") == []
+    assert requests == []
+    assert await tool.invoke(query="first") == []
+    assert await tool.invoke(query="x" * 260 + " trailing", budget=SimpleNamespace(remaining=lambda: 1.5)) == []
+    assert requests == ["all:first", "all:" + "x" * 240]
+    sleep.assert_awaited_once_with(0.5)
+
+
+@pytest.mark.asyncio
+async def test_unparseable_arxiv_response_and_empty_fallbacks_return_no_results(monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+
+    async def handler(url, params=None, headers=None):
+        host = urlparse(url).hostname
+        calls.append(host)
+        request = httpx.Request("GET", url)
+        if host == "export.arxiv.org":
+            return httpx.Response(200, text="<unfinished", request=request)
+        return httpx.Response(200, json=[], request=request)
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: _MockTransportClient(handler))
+    tool = ArxivTool()
+    assert await tool.invoke(query="science", budget=SimpleNamespace(remaining=lambda: "invalid")) == []
+    assert calls == ["export.arxiv.org", "api.openalex.org", "api.crossref.org", "www.ebi.ac.uk"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("host", "payload", "urls", "titles"),
+    [
+        (
+            "api.openalex.org",
+            {
+                "results": [
+                    None,
+                    {"title": 31},
+                    {"title": "Missing link"},
+                    {
+                        "title": "Forest canopies",
+                        "id": "https://openalex.org/W10",
+                        "abstract_inverted_index": {"missing": [-1], "malformed": "not a list"},
+                    },
+                ]
+            },
+            ["https://openalex.org/W10"],
+            ["Forest canopies"],
+        ),
+        (
+            "api.crossref.org",
+            {
+                "message": {
+                    "items": [
+                        None,
+                        {"title": []},
+                        {"title": ["No source"]},
+                        {"title": ["Water cycles"], "DOI": "doi:10.1000/water"},
+                    ]
+                }
+            },
+            ["https://doi.org/10.1000/water"],
+            ["Water cycles"],
+        ),
+        (
+            "www.ebi.ac.uk",
+            {
+                "resultList": {
+                    "result": [
+                        None,
+                        {"title": ""},
+                        {"title": "Missing source"},
+                        {"title": "Root growth", "pmcid": "PMC100", "pubYear": "unknown"},
+                        {"title": "Plant metabolism", "pmid": "27", "pubYear": 2023},
+                    ]
+                }
+            },
+            ["https://europepmc.org/article/PMC/PMC100", "https://europepmc.org/article/MED/27"],
+            ["Root growth", "Plant metabolism"],
+        ),
+    ],
+)
+async def test_each_fallback_ignores_incomplete_records_with_different_valid_link_formats(
+    monkeypatch, host, payload, urls, titles
+):
+    async def handler(url, params=None, headers=None):
+        request = httpx.Request("GET", url)
+        if urlparse(url).hostname == host:
+            return httpx.Response(200, json=payload, request=request)
+        return httpx.Response(503, request=request)
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: _MockTransportClient(handler))
+    results = await ArxivTool().invoke(query="forest studies")
+    assert [result.source_url for result in results] == urls
+    assert [result.content for result in results] == titles
+    assert results[0].metadata["year"] is None
