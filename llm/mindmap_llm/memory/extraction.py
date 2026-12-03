@@ -30,41 +30,6 @@ _GLOBAL_SCOPE_RE = re.compile(
     re.IGNORECASE,
 )
 
-_EXPLICIT_MEMORY_INPUT_RE = re.compile(
-    r"^(?:please\s+)?(?:always\s+)?(?:remember|memorize|save|store|note)\b|"
-    r"\b(?:remember\s+(?:that\s+i|my|this)|save\s+(?:this|my)\s+(?:global\s+)?(?:learning\s+)?(?:preference|memory|profile))\b",
-    re.IGNORECASE,
-)
-
-_EXPLICIT_MEMORY_PREFIX_RE = re.compile(
-    r"^(?:please\s+)?(?:always\s+)?(?:remember|memorize|save|store|note)\s+"
-    r"(?:(?:this|my|that)\s+)?(?:(?:global|personal|learning|long[- ]?term)\s+)*"
-    r"(?:preference|fact|profile|memory)?(?:\s+for\s+all\s+(?:mind\s*)?maps)?\s*[:,-]?\s*",
-    re.IGNORECASE,
-)
-
-
-def _extract_explicit_memory_fallback(user_inputs: Sequence[str]) -> list[ProposedMemory]:
-    """Deterministic fallback when the user explicitly asks to remember a preference or fact."""
-    fallbacks: list[ProposedMemory] = []
-    for raw in user_inputs:
-        text = (raw or "").strip()
-        if not text or not _EXPLICIT_MEMORY_INPUT_RE.search(text):
-            continue
-        cleaned = _EXPLICIT_MEMORY_PREFIX_RE.sub("", text).strip()
-        content = cleaned if len(cleaned) >= 12 else text
-        fallbacks.append(
-            ProposedMemory(
-                content=content[:4000],
-                kind="preference",
-                memory_type="preference",
-                importance_score=0.9,
-                is_durable=True,
-            )
-        )
-    return fallbacks
-
-
 def build_memory_extraction_system_prompt() -> str:
     """Build system prompt directing the LLM to identify durable user memories."""
     return (
@@ -162,9 +127,6 @@ async def extract_memories_from_interaction(
                 logger.debug("Skipping invalid memory proposal candidate %s: %s", m, parse_err)
     except (JSONExtractionError, Exception) as exc:
         logger.warning("Memory extraction LLM generation or JSON extraction failed: %s", exc)
-
-    if not candidates:
-        candidates = _extract_explicit_memory_fallback(clean_inputs)
 
     return deduplicate_and_filter_proposals(
         candidates,

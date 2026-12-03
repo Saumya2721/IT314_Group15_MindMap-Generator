@@ -406,6 +406,32 @@ async def test_extract_memories_llm_failure_graceful():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "response",
+    [
+        '{"memories": []}',
+        "invalid JSON",
+        None,
+    ],
+)
+async def test_extract_memories_does_not_infer_fallback_proposals(response):
+    """Explicit memory instructions are not saved without a model extraction."""
+    from memory.extraction import extract_memories_from_interaction
+
+    mock_llm = AsyncMock()
+    if response is None:
+        mock_llm.generate.side_effect = RuntimeError("LLM unavailable")
+    else:
+        mock_llm.generate.return_value = MagicMock(text=response)
+
+    proposals = await extract_memories_from_interaction(
+        llm=mock_llm,
+        user_inputs=["Please remember my preferred organization for future maps."],
+    )
+    assert proposals == []
+
+
+@pytest.mark.asyncio
 async def test_extract_memories_all_transient_inputs():
     """All inputs are transient noise → no LLM call needed, returns empty."""
     from memory.extraction import extract_memories_from_interaction
