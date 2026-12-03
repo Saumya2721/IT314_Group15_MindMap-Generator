@@ -168,10 +168,12 @@ export function MindMapProvider({ children }) {
 
   const toggleBookmark = (id) => {
     setBookmarkedIds((prev) => {
-      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+      const isBookmarked = !prev.includes(id)
+      const next = isBookmarked ? [...prev, id] : prev.filter((x) => x !== id)
       setStoredBookmarks(next)
-      setMaps((mList) =>
-        mList.map((m) => (m.id === id ? { ...m, bookmarked: next.includes(id) } : m)),
+      setMaps((mList) => mList.map((m) => (m.id === id ? { ...m, bookmarked: isBookmarked } : m)))
+      setSearchResults((sList) =>
+        sList ? sList.map((m) => (m.id === id ? { ...m, bookmarked: isBookmarked } : m)) : sList,
       )
       return next
     })

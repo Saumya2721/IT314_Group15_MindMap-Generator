@@ -81,7 +81,11 @@ export default function DashboardPage() {
   const [sortBy, setSortBy] = useState('recent') // 'recent' | 'title' | 'nodes'
   const [actionError, setActionError] = useState('')
 
-  // Count bookmarked/archived maps
+  // Count unarchived vs bookmarked/archived maps
+  const activeMapsCount = useMemo(() => {
+    return maps.filter((m) => !m.bookmarked).length
+  }, [maps])
+
   const bookmarkedCount = useMemo(() => {
     return maps.filter((m) => Boolean(m.bookmarked)).length
   }, [maps])
@@ -94,6 +98,8 @@ export default function DashboardPage() {
     let baseMaps = isSearching ? searchResults || [] : maps
     if (isArchive) {
       baseMaps = baseMaps.filter((m) => Boolean(m.bookmarked))
+    } else {
+      baseMaps = baseMaps.filter((m) => !m.bookmarked)
     }
     return baseMaps.filter((m) => {
       const isGenerating = m.latest_job_status === 'running' || m.latest_job_status === 'pending'
@@ -260,7 +266,7 @@ export default function DashboardPage() {
                 aria-selected={!isArchive}
               >
                 <span>All Maps</span>
-                <span className="dashboard-tab-badge">{maps.length}</span>
+                <span className="dashboard-tab-badge">{activeMapsCount}</span>
               </button>
               <button
                 type="button"
