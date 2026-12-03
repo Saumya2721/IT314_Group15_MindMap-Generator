@@ -2,7 +2,7 @@
 
 > **Scope:** Modular software components and their provided/consumed interfaces across Frontend (`frontend/src/`), Backend (`backend/app/`), Worker/LLM (`llm/mindmap_llm/`), and Infrastructure services.
 >
-> **Related Documents:** [System Design Document](../System-Design-Document.md) | [Overall System Architecture](./System-Architecture.md) | [Deployment Diagram](./Deployment-Diagram.md)
+> **Related Documents:** [Overall System Architecture](./System-Architecture.md) | [Deployment Diagram](./Deployment-Diagram.md)
 
 ---
 

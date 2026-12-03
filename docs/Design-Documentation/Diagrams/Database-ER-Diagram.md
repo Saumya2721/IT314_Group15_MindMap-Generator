@@ -4,7 +4,7 @@
 >
 > **Note on Legacy Table:** Migration `20261114000100` created `public.map_comment_collaborators`, while multi-user collaboration (`FR-20`–`FR-25`) was descoped in Sprint 3 in favor of single-owner enforcement (`assert_map_owner`).
 >
-> **Related Documents:** [System Design Document](../System-Design-Document.md) | [Original ER Source](../../database_er_diagram/er_diagram.mmd)
+> **Related Documents:** [Original ER Source](../../database_er_diagram/er_diagram.mmd)
 
 ---
 

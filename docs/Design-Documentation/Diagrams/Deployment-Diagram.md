@@ -2,7 +2,7 @@
 
 > **Scope:** Containerized runtime topology, network isolation boundaries, volume mounts, port mappings, and external managed cloud integrations defined in `compose.yaml`, `backend/Dockerfile`, `llm/Dockerfile`, `frontend/Dockerfile`, `frontend/nginx.conf`, and `.github/workflows/ci.yml`.
 >
-> **Related Documents:** [System Design Document](../System-Design-Document.md) | [Overall System Architecture](./System-Architecture.md) | [Component Diagram](./Component-Diagram.md)
+> **Related Documents:** [Overall System Architecture](./System-Architecture.md) | [Component Diagram](./Component-Diagram.md)
 
 ---
 

@@ -2,7 +2,7 @@
 
 > **Scope:** Lifecycle state machines for core stateful entities verified in `backend/db/models.py`, `backend/app/maps/routes.py`, `backend/app/routes/internal.py`, `backend/app/chat/routes.py`, `backend/app/routes/admin.py`, and `supabase/migrations/*.sql`.
 >
-> **Related Documents:** [System Design Document](../System-Design-Document.md) | [Activity Diagrams](./Activity-Diagrams.md) | [Database ER Diagram](./Database-ER-Diagram.md)
+> **Related Documents:** [Activity Diagrams](./Activity-Diagrams.md) | [Database ER Diagram](./Database-ER-Diagram.md)
 
 ---
 

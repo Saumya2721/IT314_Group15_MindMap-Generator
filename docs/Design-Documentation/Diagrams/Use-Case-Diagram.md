@@ -4,7 +4,7 @@
 >
 > **Note on Descoped Use Cases:** Multi-user real-time collaboration, role-based map sharing (`owner`/`editor`/`viewer`), and multi-owner comment threads (`FR-20`–`FR-25`, `US-09`/`US-10` in `product_user_stories.md`) were explicitly descoped in Sprint 3 per [sprint_Grouping.md](../../requirements/sprint_Grouping.md) to enforce a strict single-owner model (`assert_map_owner`).
 >
-> **Related Documents:** [System Design Document](../System-Design-Document.md) | [Sprint 1 Overview](../../Sprint-Details/Sprint-1/Sprint-1-Overview.md) | [Sprint 2 Overview](../../Sprint-Details/Sprint-2/Sprint-2-Overview.md) | [Sprint 3 Overview](../../Sprint-Details/Sprint-3/Sprint-3-Overview.md)
+> **Related Documents:** [Sprint 1 Overview](../../Sprint-Details/Sprint-1/Sprint-1-Overview.md) | [Sprint 2 Overview](../../Sprint-Details/Sprint-2/Sprint-2-Overview.md) | [Sprint 3 Overview](../../Sprint-Details/Sprint-3/Sprint-3-Overview.md)
 
 ---
 

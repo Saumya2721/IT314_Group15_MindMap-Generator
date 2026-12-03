@@ -2,7 +2,7 @@
 
 > **Scope:** Operational step-by-step control flows (with decision branches and error paths) for MindWeave's primary end-to-end user and worker workflows.
 >
-> **Related Documents:** [System Design Document](../System-Design-Document.md) | [State Diagrams](./State-Diagrams.md) | [Sprint 3 Sequences](../../Sprint-Details/Sprint-3/Sequence-Diagrams.md)
+> **Related Documents:** [State Diagrams](./State-Diagrams.md) | [Sprint 3 Sequences](../../Sprint-Details/Sprint-3/Sequence-Diagrams.md)
 
 ---
 

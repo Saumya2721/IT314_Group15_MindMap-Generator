@@ -2,7 +2,7 @@
 
 > **Scope:** Complete integrated **MindWeave (IT314 Group 15 Mind Map Generator)** system architecture at the completion of Sprint 3 (including post-Sprint 3 audit hardening).
 >
-> **Related Documents:** [System Design Document](../System-Design-Document.md) | [Component Diagram](./Component-Diagram.md) | [Deployment Diagram](./Deployment-Diagram.md) | [Overall Class Diagram](./Overall-Class-Diagram.md)
+> **Related Documents:** [Component Diagram](./Component-Diagram.md) | [Deployment Diagram](./Deployment-Diagram.md) | [Overall Class Diagram](./Overall-Class-Diagram.md)
 
 ---
 

@@ -2,7 +2,7 @@
 
 > **Scope:** Integrated object-oriented and data-contract class architecture across the **Backend API** (`backend/app/`) and **LLM & Worker Package** (`llm/mindmap_llm/`). React frontend functional components are excluded from OOP class notation and modeled in the [Component Diagram](./Component-Diagram.md).
 >
-> **Related Documents:** [System Design Document](../System-Design-Document.md) | [Sprint 1 Class Diagram](../../Sprint-Details/Sprint-1/Class-Diagram.md) | [Sprint 2 Class Diagram](../../Sprint-Details/Sprint-2/Class-Diagram.md) | [Sprint 3 Class Diagram](../../Sprint-Details/Sprint-3/Class-Diagram.md)
+> **Related Documents:** [Sprint 1 Class Diagram](../../Sprint-Details/Sprint-1/Class-Diagram.md) | [Sprint 2 Class Diagram](../../Sprint-Details/Sprint-2/Class-Diagram.md) | [Sprint 3 Class Diagram](../../Sprint-Details/Sprint-3/Class-Diagram.md)
 
 ---
 
