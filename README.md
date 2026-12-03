@@ -73,8 +73,9 @@ Sprint 3 deliverables are fully implemented, audited, and verified across all la
 | `supabase/` | PostgreSQL schema migrations (`25` migrations), RLS security policies, `14` pgTAP test suites, and storage bucket configuration ([`supabase/api.md`](./supabase/api.md)). |
 | `scripts/` | Repository governance helper (`setup_github.sh` for branch protection, CodeQL, and secret scanning). |
 | `docs/requirements/` | Requirements, user stories (US-01 through US-10), stakeholder analysis, and sprint tracking. |
-| `docs/engineering/` | Coding rules, environment configuration, testing strategy, and Model A/B evaluation (`MODEL_AB_EVALUATION.md`). |
-| `docs/architecture.md` | Cross-service system architecture, search maps design, export specification (`export_service.md`), and ER diagram docs. |
+| `docs/engineering/` | Coding rules (`CODE_RULES.md`) and environment configuration (`CONFIG.md`). |
+| `docs/testing/` | Testing strategy (`TESTING.md`), Model A/B evaluation (`MODEL_AB_EVALUATION.md`), and GUI/non-functional/mutation testing reports. |
+| `docs/Design-Documentation/` | Cross-service system architecture (`architecture.md`), diagrams, object design, layout plan, export specification (`export_service.md`), and ER diagram docs. |
 
 ---
 

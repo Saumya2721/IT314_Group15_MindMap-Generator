@@ -106,58 +106,83 @@ export default function ResetPasswordPage() {
 
   return (
     <div className="auth-container">
-      {/* Left Column: Atelier Showcase */}
+      {/* Left Column: Editorial Atelier Showcase */}
       <div className="atelier-showcase">
         <div className="dot-grid-overlay" />
+
         <div className="brand-bar">
-          <div className="brand-logo">
-            <span className="material-symbols-outlined" style={{ fontSize: '28px' }}>
-              hub
-            </span>
+          <div className="brand-meta">
+            <span className="brand-monogram">M</span>
+            <div className="brand-titles">
+              <span className="brand-title">MINDWEAVE</span>
+              <span className="brand-subtitle">Cartography of Thought</span>
+            </div>
           </div>
-          <div>
-            <h1 className="brand-title">MindWeave</h1>
-            <p className="brand-subtitle">Knowledge Graph Synthesis Atelier</p>
-          </div>
-        </div>
-
-        <div className="showcase-content">
-          <div className="conceptual-badge">
+          <div className="archival-badge">
             <span className="badge-dot" />
-            <span className="badge-text">Account Security</span>
+            <span>RECOVERY</span>
           </div>
-          <h2 className="showcase-headline">
-            Restore access to your <em>cognitive workspace</em>.
-          </h2>
-          <p className="showcase-body">
-            Choose a new strong passphrase to secure your topological mind maps and conceptual
-            archives.
-          </p>
         </div>
 
-        <div className="showcase-footer">
-          <span>MindWeave Research Studio v0.1</span>
+        <div className="showcase-narrative">
+          <h1 className="showcase-headline">
+            Restore access to your <span className="headline-accent">cognitive workspace</span>.
+          </h1>
+          <div className="mindmap-preview-card">
+            <div className="preview-card-header">
+              <span className="preview-card-title">Account Security Protocol</span>
+              <div className="preview-card-palette">
+                <span className="palette-dot palette-teal" />
+                <span className="palette-dot palette-terracotta" />
+                <span className="palette-dot palette-mustard" />
+                <span className="palette-dot palette-olive" />
+              </div>
+            </div>
+            <p className="footnote-text" style={{ fontStyle: 'normal', fontSize: '14px' }}>
+              Choose a new strong passphrase (at least 6 characters) to secure your topological mind
+              maps, snapshots, and conceptual archives.
+            </p>
+          </div>
+        </div>
+
+        <div className="philosophical-footnote">
+          <span className="footnote-rule" />
+          <p className="footnote-text">
+            MindWeave Research Studio — structured clarity drawn from ambient intuition.
+          </p>
         </div>
       </div>
 
       {/* Right Column: Reset Password Form */}
-      <div className="auth-portal">
-        <div className="portal-inner">
-          <div className="portal-header">
-            <h2 className="portal-title">Reset Passphrase</h2>
-            <p className="portal-desc">Enter and confirm your new account password below.</p>
+      <div className="auth-form-column">
+        <div className="system-status-wrapper">
+          <span className="system-status">
+            <span className="status-online-dot" />
+            Credential Recovery
+          </span>
+        </div>
+
+        <div className="auth-box">
+          <div className="auth-header">
+            <span className="auth-protocol-label">ACCESS RECOVERY</span>
+            <h2 className="auth-title">Reset Passphrase</h2>
+            <p className="auth-subtitle">Enter and confirm your new account password below.</p>
           </div>
 
           {error && (
-            <div className="alert-banner alert-error" role="alert">
-              <span className="material-symbols-outlined alert-icon">error</span>
+            <div className="auth-alert auth-alert-error" role="alert">
+              <span className="material-symbols-outlined" style={{ fontSize: '18px' }}>
+                error
+              </span>
               <span>{error}</span>
             </div>
           )}
 
           {success && (
-            <div className="alert-banner alert-success" role="alert">
-              <span className="material-symbols-outlined alert-icon">check_circle</span>
+            <div className="auth-alert auth-alert-success" role="alert">
+              <span className="material-symbols-outlined" style={{ fontSize: '18px' }}>
+                check_circle
+              </span>
               <span>{success}</span>
             </div>
           )}
@@ -223,21 +248,22 @@ export default function ResetPasswordPage() {
               </div>
             </div>
 
-            <button type="submit" className="submit-btn" disabled={loading || !token}>
-              {loading ? 'Updating Passphrase...' : 'Update Password & Proceed'}
+            <button type="submit" className="btn-auth-submit" disabled={loading || !token}>
+              <span>{loading ? 'Updating Passphrase...' : 'Update Password & Proceed'}</span>
+              <span className="material-symbols-outlined btn-arrow-icon">arrow_forward</span>
             </button>
 
-            <div style={{ textAlign: 'center', marginTop: '1.5rem' }}>
-              <button
-                type="button"
-                className="field-link"
-                onClick={() => navigate('/login')}
-                style={{ background: 'none', border: 'none', cursor: 'pointer' }}
-              >
+            <div className="auth-switch-prompt">
+              <button type="button" className="switch-link-btn" onClick={() => navigate('/login')}>
                 ← Return to Sign In
               </button>
             </div>
           </form>
+        </div>
+
+        <div className="atelier-protocol-footer">
+          <span>MindWeave Security</span>
+          <span>Passphrase Recovery</span>
         </div>
       </div>
     </div>

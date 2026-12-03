@@ -1,10 +1,10 @@
 # Database Entity-Relationship (ER) Diagram
 
-> **Scope:** Complete PostgreSQL / Supabase relational schema across all 17 `public` tables, `auth.users`, and `storage.objects` verified in `supabase/migrations/*.sql` (extending the older [er_diagram.mmd](../../database_er_diagram/er_diagram.mmd) with Sprint 2/3 snapshots, memories, audit logs, dynamic `pipeline_config`, `account_deletion_requests`, and `pending_vector_cleanups`).
+> **Scope:** Complete PostgreSQL / Supabase relational schema across all 17 `public` tables, `auth.users`, and `storage.objects` verified in `supabase/migrations/*.sql` (extending the older [er_diagram.mmd](../database_er_diagram/er_diagram.mmd) with Sprint 2/3 snapshots, memories, audit logs, dynamic `pipeline_config`, `account_deletion_requests`, and `pending_vector_cleanups`).
 >
 > **Note on Legacy Table:** Migration `20261114000100` created `public.map_comment_collaborators`, while multi-user collaboration (`FR-20`–`FR-25`) was descoped in Sprint 3 in favor of single-owner enforcement (`assert_map_owner`).
 >
-> **Related Documents:** [Original ER Source](../../database_er_diagram/er_diagram.mmd)
+> **Related Documents:** [Original ER Source](../database_er_diagram/er_diagram.mmd)
 
 ---
 

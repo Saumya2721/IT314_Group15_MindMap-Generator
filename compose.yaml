@@ -26,7 +26,7 @@ services:
       SUPABASE_URL: http://host.docker.internal:54321
       CORS_ORIGINS: http://localhost:5173
       BACKEND_INTERNAL_URL: http://pipeline-backend:8000
-      # U7/M4: Export converter service endpoint (see docs/export_service.md)
+      # U7/M4: Export converter service endpoint (see docs/Design-Documentation/export_service.md)
       EXPORT_CONVERTER_URL: ${EXPORT_CONVERTER_URL:-http://localhost:3001/convert}
       EXPORT_TIMEOUT_SECONDS: "15.0"
     extra_hosts:

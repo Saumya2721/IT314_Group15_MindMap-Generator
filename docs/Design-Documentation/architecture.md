@@ -23,10 +23,10 @@ graph TD
 ```
 
 ### Core Subsystems:
-1. **Frontend Client (`frontend/`):** React 18, Vite, `@xyflow/react` (React Flow) for interactive graph manipulation, Warm Editorial Studio design system, client-side PNG/PDF/SVG/Markdown export, and server-side `/api/maps/{id}/export` conversion support. See [`frontend/api.md`](../frontend/api.md).
-2. **Backend Application (`backend/`):** FastAPI application handling authentication, map/node/edge/comment persistence, URL seed SSRF validation, snapshot versioning, admin role-based APIs, runtime pipeline config, and asynchronous Redis queue dispatch. See [`backend/api.md`](../backend/api.md).
-3. **LLM Orchestration Worker (`llm/`):** Standalone ARQ worker running LangGraph state graphs for multi-pass mind map generation, branch regeneration, conversational chat elaboration, long-term memory extraction, and bounded research loops. See [`llm/api.md`](../llm/api.md).
-4. **Database & Storage Layer (`supabase/`):** PostgreSQL database with 17 tables and 6 views in `public` protected by Row Level Security (RLS), atomic stored procedures (`.rpc()`), and private object storage (`seed-assets`) for seed documents/images. See [`supabase/api.md`](../supabase/api.md).
+1. **Frontend Client (`frontend/`):** React 18, Vite, `@xyflow/react` (React Flow) for interactive graph manipulation, Warm Editorial Studio design system, client-side PNG/PDF/SVG/Markdown export, and server-side `/api/maps/{id}/export` conversion support. See [`frontend/api.md`](../../frontend/api.md).
+2. **Backend Application (`backend/`):** FastAPI application handling authentication, map/node/edge/comment persistence, URL seed SSRF validation, snapshot versioning, admin role-based APIs, runtime pipeline config, and asynchronous Redis queue dispatch. See [`backend/api.md`](../../backend/api.md).
+3. **LLM Orchestration Worker (`llm/`):** Standalone ARQ worker running LangGraph state graphs for multi-pass mind map generation, branch regeneration, conversational chat elaboration, long-term memory extraction, and bounded research loops. See [`llm/api.md`](../../llm/api.md).
+4. **Database & Storage Layer (`supabase/`):** PostgreSQL database with 17 tables and 6 views in `public` protected by Row Level Security (RLS), atomic stored procedures (`.rpc()`), and private object storage (`seed-assets`) for seed documents/images. See [`supabase/api.md`](../../supabase/api.md).
 5. **Observability Subsystem:** LangSmith tracing (`mindweave-dev` and `mindweave-prod`) capturing all LLM prompts, tool execution latencies, and token expenditures.
 
 ---

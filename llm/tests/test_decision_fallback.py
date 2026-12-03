@@ -87,3 +87,77 @@ def test_jev_provider_host_validation_and_endpoint_resolution():
     attacker_path = JevDecisionModel(api_key="test_key", api_base="https://attacker.com/jevai.org")
     assert attacker_path._is_jevai_host() is False
     assert attacker_path._resolve_endpoint() == "/v1/systemone"
+
+
+def test_jev_provider_openrouter_host_validation_and_config(monkeypatch):
+    from config import DecisionModelConfig
+    from providers.jev_provider import JevDecisionModel
+
+    or_decisions = JevDecisionModel(api_key="or-key", api_base="https://openrouter.ai/api/alpha/decisions")
+    assert or_decisions._is_openrouter_host() is True
+    assert or_decisions._resolve_endpoint() == "https://openrouter.ai/api/alpha/decisions"
+
+    or_v1 = JevDecisionModel(api_key="or-key", api_base="https://openrouter.ai/api/v1")
+    assert or_v1._is_openrouter_host() is True
+    assert or_v1._resolve_endpoint() == "https://openrouter.ai/api/alpha/decisions"
+
+    attacker_or = JevDecisionModel(api_key="or-key", api_base="https://attacker-openrouter.ai/api/alpha/decisions")
+    assert attacker_or._is_openrouter_host() is False
+
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    monkeypatch.delenv("TYPESAFE_API_BASE", raising=False)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    cfg = DecisionModelConfig()
+    assert cfg.api_key == "sk-or-test"
+    assert cfg.api_base == "https://openrouter.ai/api/alpha/decisions"
+    assert cfg.model == "typesafe/jev-1.14"
+
+
+@pytest.mark.asyncio
+async def test_jev_provider_openrouter_classify_and_score_parsing(monkeypatch):
+    import httpx
+    from providers.jev_provider import JevDecisionModel
+
+    posted: list[tuple[str, dict]] = []
+
+    async def fake_post(self, endpoint: str, json: dict):
+        posted.append((endpoint, json))
+        if "q1" in json.get("questions", {}):
+            body = {
+                "answers": {
+                    "q1": {
+                        "type": "choice",
+                        "choice": "balanced",
+                        "probabilities": [
+                            {"value": "balanced", "probability": 0.88},
+                            {"value": "overview", "probability": 0.12},
+                        ],
+                        "confidence": 0.88,
+                    }
+                }
+            }
+        else:
+            body = {
+                "answers": {
+                    "item_0": {"type": "score", "score": 1.8},
+                    "item_1": {"type": "score", "score": 0.4},
+                }
+            }
+        return httpx.Response(
+            200,
+            json=body,
+            request=httpx.Request("POST", "https://openrouter.ai/api/alpha/decisions"),
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    model = JevDecisionModel(api_key="sk-or-test", api_base="https://openrouter.ai/api/alpha/decisions")
+
+    cls_res = await model.classify(state="topic", question="detail?", labels=["overview", "balanced"])
+    assert cls_res.label == "balanced"
+    assert cls_res.confidence == 0.88
+    assert cls_res.label_probabilities == {"balanced": 0.88, "overview": 0.12}
+    assert posted[0][1]["model"] == "typesafe/jev-1.14"
+
+    score_res = await model.score(state="topic", items=["relevant", "noise"], question="relevant?")
+    assert score_res.scores == [0.9, 0.2]
+    assert posted[1][1]["model"] == "typesafe/jev-1.14"
