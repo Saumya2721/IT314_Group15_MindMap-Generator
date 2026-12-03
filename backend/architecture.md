@@ -237,6 +237,8 @@ def compute_layout(nodes: list[dict], edges: list[dict]) -> list[dict]:
    - Backend hashes incoming token with SHA-256 and verifies equality via constant-time comparison.
 3. **Row-Level Ownership Protection**:
    - Every mutation route executes `assert_map_owner(conn, map_id, uid)`. If the authenticated user does not own the map, queries immediately return HTTP 404 (preventing ID enumeration).
+4. **Signup & Reset Input Policy (`app/auth/service.py`)**:
+   - `AuthService.signup()` normalizes/validates email (`<= 254` chars, `[^\s@]+@[^\s@]+\.[^\s@]+`) and `AuthService.signup()` / `AuthService.reset_password()` enforce passwords of at least 8 characters with uppercase, lowercase, a digit, and a symbol (`string.punctuation`), returning `HTTP 400` locally before calling Supabase Auth; `AuthService.login()` does not apply this policy so existing accounts can still sign in.
 
 ---
 

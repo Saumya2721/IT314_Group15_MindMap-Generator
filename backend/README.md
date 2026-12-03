@@ -42,7 +42,7 @@ backend/
 │   ├── models.py             # Domain dataclasses for DB rows & records
 │   └── repository.py         # Asyncpg query repository for maps, nodes, edges, jobs, snapshots
 ├── tests/
-│   └── unit/                 # Pytest unit tests (auth, contracts, graph, DAG regen, storage cleanup)
+│   └── unit/                 # Pytest unit tests (auth constraints, contracts, graph, DAG regen, storage cleanup)
 └── pyproject.toml            # Dependencies, Ruff, Mypy, and Pytest configuration
 ```
 
@@ -53,7 +53,8 @@ backend/
 ### Authentication & Profiles
 | Method | Endpoint | Description |
 |---|---|---|
-| `POST` | `/auth/signup`, `/auth/login`, `/auth/logout` | Session management with HttpOnly cookies & Bearer tokens. |
+| `POST` | `/auth/signup`, `/auth/login`, `/auth/logout` | Session management with HttpOnly cookies & Bearer tokens (`signup` enforces email format/`<=254` chars and `>=8`-char upper/lower/digit/symbol password; `login` remains unrestricted for existing accounts). |
+| `POST` | `/auth/reset-password` | Update password for recovery session, enforcing `>=8`-char upper/lower/digit/symbol policy (`400` before calling Supabase). |
 | `GET` | `/auth/google`, `/auth/google/callback` | Google OAuth with PKCE verifier cookie persistence. |
 | `GET` | `/me` | Hydrate profile and role (`user` / `admin`) for authenticated session. |
 
@@ -111,14 +112,12 @@ backend/
 | `GET` | `/admin/dashboard` | Composite admin dashboard payload from privacy-safe aggregate views. |
 | `GET` | `/admin/audit-log` | Chronological administrative audit log with JSONB details. |
 | `GET` | `/admin/config` | Read runtime pipeline configuration (`public.pipeline_config`). |
-| `PUT` | `/admin/config` | Update runtime pipeline configuration (`public.pipeline_config`). |
+| `PATCH` | `/admin/config` | Update runtime pipeline configuration (`public.pipeline_config`). |
+| `GET` | `/internal/config` | Internal worker endpoint to fetch active pipeline settings. |
 | `GET` | `/api/health` | Liveness probe endpoint. |
 | `GET` | `/api/health/ready` | Readiness probe checking PostgreSQL and Redis connectivity. |
 
 For full request/response schemas and `/internal/*` worker callback contracts, see [`backend/api.md`](./api.md).
-| `GET` | `/admin/config` | Read current active pipeline runtime settings. |
-| `PATCH`| `/admin/config` | Update active pipeline settings (two-pass, research engine, model). |
-| `GET` | `/internal/config` | Internal worker endpoint to fetch active pipeline settings. |
 
 ---
 

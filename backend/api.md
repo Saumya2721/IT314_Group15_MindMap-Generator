@@ -37,13 +37,13 @@ Routers mounted at both `/api/auth/*` and `/auth/*` (`routes/auth.py`), and `/ap
 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
-| `POST` | `/api/auth/signup` | Public | Register user with `{email, password, name?}`. Returns `email_confirmation_required`. |
-| `POST` | `/api/auth/login` | Public | Sign in with `{email, password}`. Sets `access_token` and `refresh_token` `HttpOnly` cookies and returns session tokens + user role. |
+| `POST` | `/api/auth/signup` | Public | Register user with `{email, password, name?}`. Trims/validates email (`<= 254` chars, `[^\s@]+@[^\s@]+\.[^\s@]+`) and password strength (`>= 8` chars, upper, lower, digit, symbol) returning `400` before calling Supabase Auth; returns `email_confirmation_required`. |
+| `POST` | `/api/auth/login` | Public | Sign in with `{email, password}` (does not enforce new-password complexity on existing accounts). Sets `access_token` and `refresh_token` `HttpOnly` cookies and returns session tokens + user role. |
 | `GET` | `/api/auth/google` | Public | Generates Google OAuth URL with RFC 7636 S256 PKCE (`code_verifier`, `code_challenge`), setting `oauth_code_verifier` cookie. Optional `?redirect_to=`. |
 | `GET` | `/api/auth/callback` | Public | Redirects browser OAuth callback (`?code=...`) safely to `${FRONTEND_URL}/auth/callback` (open-redirect validated). |
 | `POST` | `/api/auth/google/callback` | Public | Exchanges `{code, code_verifier?}` (falling back to `oauth_code_verifier` cookie) for session tokens and sets `HttpOnly` cookies. |
 | `POST` | `/api/auth/forgot-password` | Public | Sends password reset email (`{email, redirect_to?}`). |
-| `POST` | `/api/auth/reset-password` | User | Updates password (`{new_password}`) for authenticated recovery token and clears token cache. |
+| `POST` | `/api/auth/reset-password` | User | Updates password (`{new_password}`) for authenticated recovery token, enforcing password strength (`>= 8` chars, upper, lower, digit, symbol; `400` on weak password), and clears token cache. |
 | `POST` | `/api/auth/refresh` | Cookie / Body | Refreshes session using `{refresh_token}` or `refresh_token` cookie; updates `HttpOnly` cookies. |
 | `POST` | `/api/auth/logout` | Optional | Clears token cache and deletes `access_token` and `refresh_token` cookies. |
 | `GET` | `/me` , `/api/users/me` | User | Returns `{id, email, profile}` preferring local `asyncpg` lookup with Supabase fallback. |
