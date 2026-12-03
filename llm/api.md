@@ -7,311 +7,172 @@ Companion doc: [`llm.md`](./llm.md) explains how the worker functions internally
 
 ## 1. Architecture Overview
 
-The LLM module is an **asynchronous background worker** decoupled from PostgreSQL and Supabase:
-- **No Database Connection**: The worker does not touch PostgreSQL, has no `asyncpg` dependency, and has no database credentials.
+The LLM module (`mindmap_llm`) is an **asynchronous ARQ background worker** decoupled from PostgreSQL and Supabase:
+- **No Database Connection**: The worker does not touch PostgreSQL, has no `asyncpg` dependency, and holds no database credentials.
 - **Backend Owns Persistence & Auth**: The FastAPI backend owns PostgreSQL, user authentication, and Supabase Row Level Security (RLS).
 - **Communication Contract**:
-  1. **Inbound**: Backend enqueues a typed `GenerationRequest` over Redis.
+  1. **Inbound**: Backend enqueues typed payloads (`GenerationRequest`, `ChatTurnRequest`, or `[map_id, ...]` for vector cleanup) over Redis/ARQ.
   2. **File Transfer**: Backend passes short-lived signed Storage URLs (`FileRef`). Worker downloads raw bytes over HTTPS.
-  3. **Outbound**: Worker invokes internal HTTP POST callbacks (`/internal/jobs/{id}/progress`, `/complete`, `/fail`) authenticated with a short-lived Bearer token.
+  3. **Outbound Callbacks**: Worker invokes internal HTTP callbacks (`/internal/jobs/{id}/*`, `/internal/chat/{id}/complete`) authenticated with a per-job Bearer token (`callback_token`), plus `/internal/memory/*` and `/internal/config` authenticated with `X-Internal-Service-Key`.
 - **Vector Isolation**: Per-map Pinecone namespaces (`namespace=str(map_id)`).
 
-```
+```text
 [React Frontend Client]
-       │  (1) Upload files directly to Supabase Storage (or via FastAPI)
-       │  (2) POST /api/maps/{id}/generate (with topic, ideas, storage file keys)
+       │  (1) Multipart upload / seed_url / chat / branch regen via FastAPI
        ▼
 [FastAPI Backend] ── owns Postgres, enforces JWT/RLS ─────────────────────────┐
-       │ (3) Generates signed URLs for files                                   │
-       │ (4) Enqueues GenerationRequest to Redis (ARQ)                         │
+       │ (2) Generates signed URLs for files                                   │
+       │ (3) Enqueues ARQ task to Redis                                        │
        ▼                                                                       │
-[ARQ Worker] (this codebase)                              [HTTP POST Callback] │
-       │                                                  (Progress/Complete)  │
+[ARQ Worker] (this codebase)                              [HTTP Callbacks]     │
+       │  Tasks: generate_mindmap, regenerate_node_task,  (Progress/Complete/  │
+       │         chat_turn_task, delete_account_map_vectors Fail/Memory/Config)│
        ├─► Pulls job from Redis Queue                                          │
        ├─► Downloads file bytes from signed Storage URLs                       │
-       ├─► Extracts text & chunks seed data                                    │
+       ├─► Extracts text (PDF, DOCX, PPTX, Vision OCR, Web URL)                │
        ├─► Embeds & upserts to Pinecone (namespace = map_id)                   │
-       ├─► Executes LangGraph pipeline (Ingest -> Route -> Retrieve -> Gen)   │
-       └─► Sends validated NodeDraft/EdgeDraft result ─────────────────────────┘
+       ├─► Executes LangGraph pipeline / Research subgraph / Chat turn         │
+       └─► Sends validated drafts, chat replies, or memory proposals ──────────┘
 ```
 
 ---
 
-## 2. Inbound Contract: Enqueueing Jobs to Redis
+## 2. Inbound Contract: ARQ Tasks & Redis Payloads
 
-The worker runs using [ARQ](https://arq-docs.helpmanual.io/) over Redis. To enqueue a job from FastAPI, use `arq.create_pool()`:
+All wire schemas are defined in [`mindmap_llm/contracts/models.py`](./mindmap_llm/contracts/models.py) and mirrored in `backend/app/contracts/models.py`.
 
-```python
-import uuid
-from arq import create_pool
-from arq.connections import RedisSettings
+### 2.1 Registered ARQ Worker Tasks (`WorkerSettings.functions`)
 
+| Task Name | Payload | Triggered By |
+| --- | --- | --- |
+| `generate_mindmap` | `GenerationRequest` dict | `POST /api/maps/{id}/generate` (`job_type="generate"`), `POST /api/maps/{id}/regenerate` (`job_type="regenerate_full"`) |
+| `regenerate_node_task` | `GenerationRequest` dict | `POST /api/maps/{id}/nodes/{node_id}/regenerate` (`job_type="regenerate_node"`) |
+| `chat_turn_task` | `ChatTurnRequest` dict | `POST /api/chat/messages` (`job_type="chat_turn"`) |
+| `replay_terminal_callback` | `{url, payload, token, attempt}` | Internal durable retry queue on transient callback failures |
+| `delete_account_map_vectors` | `list[str]` of `map_id`s | `DELETE /api/maps/{id}` and `DELETE /api/admin/users/{user_id}` |
 
-# Enqueue helper inside FastAPI:
-async def enqueue_generation_job(redis_pool, request_payload: dict):
-    await redis_pool.enqueue_job(
-        "generate_mindmap",
-        request_payload,
-        _job_id=str(request_payload["job_id"]),
-    )
-```
+*`WorkerSettings.allow_abort_jobs = True` is enabled so backend cancellation (`POST /api/maps/{id}/jobs/{job_id}/cancel`) can abort running ARQ tasks.*
 
-### Inbound Payload Schema: `GenerationRequest`
-
-All schemas are defined in [`contracts/models.py`](./contracts/models.py).
+### 2.2 `GenerationRequest` Schema
 
 ```jsonc
 {
-  "job_id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", // UUID: generation_jobs.id
-  "map_id": "c3d4e5f6-a7b8-9012-cdef-1234567890ab", // UUID: mind_maps.id
-  "job_type": "generate",                           // "generate" | "regenerate_full" | "regenerate_node"
+  "user_id": "a1b2c3d4-...",
+  "job_id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+  "map_id": "c3d4e5f6-a7b8-9012-cdef-1234567890ab",
+  "job_type": "generate",                           // "generate" | "regenerate_full" | "regenerate_node" | "chat_turn"
 
   // Fresh generation (US-03)
   "topic": "Quantum Computing",                     // string | null
   "ideas": "Qubits, Superposition, Entanglement",   // string | null
-  "files": [                                        // list of files already in Storage
+  "files": [
     {
       "file_name": "quantum_intro.pdf",
       "mime_type": "application/pdf",
-      "url": "https://<supabase-project>.supabase.co/storage/v1/object/sign/seed-assets/...", // Signed URL (valid 15-30m)
-      "storage_key": "user_123/map_456/job_789/quantum_intro.pdf"
+      "url": "https://<project>.supabase.co/storage/v1/object/sign/seed-assets/...",
+      "storage_key": "user_123/map_456/job_789/0_quantum_intro.pdf"
     }
   ],
+  "seed_url": "https://example.com/article",        // SSRF-validated public HTTP(S) URL | null
+  "purpose": "general",                             // "general" | "study" | "research"
+  "seed_has_files": true,
 
-  // Full regeneration (US-04) — seed text is reconstructed from Pinecone automatically
-  "regeneration_instruction": null,                 // string | null (e.g. "Focus more on quantum error correction")
+  // Full regeneration (US-04) — seed reconstructed from Pinecone automatically
+  "regeneration_instruction": null,
 
-  // Optional detail level
-  "detail_level": null,                             // "overview" | "balanced" | "detailed" | null (inferred if null)
+  // Node-level regeneration (US-06 / S2-BE2)
+  "target_node_id": null,
+  "selected_node": null,
+  "comment": null,
+  "instruction": null,
+  "ancestor_labels": [],
+  "branch_context": {
+    "nodes": [],
+    "branch_nodes": [],
+    "edges": [],
+    "branch_edges": [],
+    "target_node_id": null,
+    "target_node_label": null,
+    "target_node_description": null,
+    "descendant_ids": [],
+    "preserved_descendant_ids": [],
+    "ancestor_labels": [],
+    "parent_edge": null,
+    "parent_edges": []
+  },
+  "expected_map_version": null,
+  "expected_node_version": null,
 
-  // Internal callback security
-  "callback_base_url": "https://api.yourdomain.com",// Internal or backend base URL
-  "callback_token": "job-scoped-secret-token"       // Short-lived token generated by backend for this job
+  // Optional detail level & short-term memory context
+  "detail_level": null,                             // "overview" | "balanced" | "detailed" | null
+  "memory_context": null,                           // rolling summary + recent turns
+
+  // Per-job internal callback security
+  "callback_base_url": "http://localhost:8000",
+  "callback_token": "job-scoped-secret-token"
+}
+```
+
+### 2.3 `ChatTurnRequest` Schema
+
+```jsonc
+{
+  "job_id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+  "map_id": "c3d4e5f6-a7b8-9012-cdef-1234567890ab",
+  "job_type": "chat_turn",
+  "message": "Explain the entanglement branch and add two examples",
+  "thread_id": "d4e5f6a7-...",
+  "target_node_id": "e0b9c51a-...",
+  "selected_node": null,
+  "history": [{ "role": "user", "content": "..." }],
+  "summary": "Prior rolling summary...",
+  "rolling_summary": "Prior rolling summary...",
+  "map_snapshot": { "map_id": "...", "nodes": [], "edges": [] },
+  "context_window": [],
+  "memory_context": null,
+  "callback_base_url": "http://localhost:8000",
+  "callback_token": "job-scoped-secret-token"
 }
 ```
 
 ---
 
-## 3. Outbound Contract: Backend Callback Endpoints
+## 3. Outbound Contract: Backend Callback & Internal Endpoints
 
-The backend exposes internal HTTP callback endpoints authenticated with `Authorization: Bearer <callback_token>`.
+Job callbacks authenticate with `Authorization: Bearer <callback_token>`.
 
 ### 3.1 Pre-Flight Check: `GET /internal/jobs/{job_id}`
-
-Called by the worker before starting generation to ensure the job was not already completed (e.g. after an ARQ retry following a late network callback):
-* **Response (`200 OK`):**
+Called by the worker before starting generation to verify the job has not already terminated or been cancelled:
 ```json
 {
   "id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
   "status": "pending",
+  "owner_id": "...",
   "already_terminal": false,
   "receipt_id": null
 }
 ```
-If `already_terminal` is true, the worker returns immediately with `{ "already_processed": true }` to avoid repeating expensive LLM generation work.
+If `already_terminal` is `true`, the worker exits early without wasting LLM tokens.
 
 ### 3.2 Progress Notification: `POST /internal/jobs/{job_id}/progress`
+- **Payload**: `{ "progress_percent": 40 }` (clamped to `0..99`).
+- **Milestones**: `10` (Ingest), `20` (Routing), `40` (Retrieval/Research), `70` (LLM synthesis), `85` (Validation).
+- **Termination Guard**: Returns `409 Conflict` if the job is already `completed`, `failed`, or `rejected`. `JobCallbackClient.progress()` raises `JobTerminatedError` on both `404` and `409` so cancelled jobs stop immediately.
 
-Called at key milestones during generation.
+### 3.3 Job Completion: `POST /internal/jobs/{job_id}/complete`
+- **Payload (`GenerationResult`)**: Includes `job_id`, `map_id`, `status: "completed"`, `resolved_detail_level`, `nodes` (`NodeDraft[]`), `edges` (`EdgeDraft[]`), `seed_assets` (`SeedAssetDraft[]`), `rejected_files`, `tool_call_log`, `quality_warnings`, `research_warnings`, `expected_map_version`, and `expected_node_version`.
+- **Backend Actions**: Computes deterministic Top-to-Bottom tree layout (`compute_layout` / `compute_branch_layout`), verifies OCC version constraints (`expected_map_version` / `expected_node_version`), reconciles `node_type == 'root'`, atomically persists nodes/edges/seed assets, updates `generation_jobs` to `completed` (`100%`), and appends an assistant summary message.
 
-* **Payload:**
-```json
-{
-  "progress_percent": 40
-}
-```
-* **Milestones Emitted:**
-  - `10`: Seed text ingested & embedded into Pinecone.
-  - `20`: Routing decision complete (detail level resolved, tools selected).
-  - `40`: Context retrieval and reranking complete.
-  - `70`: Candidate mind map draft produced by LLM.
-  - `85`: Graph structural validation passed (or retrying).
-  - `100`: Complete.
-* **Backend Action**: Update `generation_jobs.progress_percent = progress_percent` in PostgreSQL (which pushes live updates to the frontend via Supabase Realtime).
-* **Fault Tolerance**: If the progress endpoint returns 5xx or times out, the worker **logs the warning and continues**. Progress failures never abort generation.
+### 3.4 Job Failure / Rejection: `POST /internal/jobs/{job_id}/fail`
+- **Payload**: `GenerationResult` with `status: "failed" | "rejected"` and `error: { stage, error_type, message, retryable }`.
+- **Lifecycle Enforcement**: Backend honors `chk_generation_job_lifecycle` (`rejected` with `progress_percent = 0` only when `started_at IS NULL`; otherwise `failed` with `progress_percent <= 99`).
 
----
+### 3.5 Chat Turn Completion: `POST /internal/chat/{job_id}/complete`
+- **Payload (`ChatCompleteCallback`)**:
+  - `map_id`, `job_id`, `assistant_message`, `summary`, `action_proposal` (`ActionProposal` dict with `action_type`, `target_node_ids`, `target_node_id`, `parameters`, `explanation`), `cited_node_ids`, `source_refs`, `status` (`completed` | `failed`), `error`.
+- **Backend Actions**: Persists assistant message + metadata/proposal, updates rolling thread summary if changed, and marks `chat_turn` job terminal.
 
-### 3.2 Job Completion: `POST /internal/jobs/{job_id}/complete`
-
-Called exactly once when mind map generation succeeds and passes all domain rules (DR-01 through DR-08).
-
-* **Payload (`GenerationResult`):**
-```jsonc
-{
-  "job_id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
-  "map_id": "c3d4e5f6-a7b8-9012-cdef-1234567890ab",
-  "status": "completed",
-  "resolved_detail_level": "balanced",
-  "nodes": [
-    {
-      "id": "e0b9c51a-7b8c-4f1e-9a2b-3c4d5e6f7a8b", // Generated real UUID
-      "label": "Quantum Computing",
-      "description": "Core paradigm based on quantum mechanics",
-      "node_type": "default",
-      "background_color": "#1E293B",
-      "text_color": "#F8FAFC"
-    },
-    {
-      "id": "f1c0d62b-8c9d-502f-ab3c-4d5e6f7a8b9c",
-      "label": "Superposition",
-      "description": "Ability to exist in multiple states simultaneously",
-      "node_type": "default",
-      "background_color": null,
-      "text_color": null
-    }
-  ],
-  "edges": [
-    {
-      "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-      "source_node_id": "e0b9c51a-7b8c-4f1e-9a2b-3c4d5e6f7a8b",
-      "target_node_id": "f1c0d62b-8c9d-502f-ab3c-4d5e6f7a8b9c",
-      "label": "principle"
-    }
-  ],
-  "seed_assets": [
-    {
-      "asset_type": "text",
-      "file_name": null,
-      "storage_key": null,
-      "mime_type": null,
-      "content_text": "Quantum Computing\n\nQubits, Superposition, Entanglement",
-      "file_size_bytes": 56,
-      "checksum_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    }
-  ],
-  "rejected_files": [],
-  "tool_call_log": []
-}
-```
-
-* **Backend Actions**:
-  1. In a single transaction:
-     - If regeneration: delete or replace prior nodes/edges for this map.
-     - Insert `nodes` and `edges` rows with `map_id` and the provided UUIDs.
-     - Insert rows into `seed_assets`.
-     - Update `generation_jobs`: `status = 'completed'`, `progress_percent = 100`, `completed_at = now()`.
-  2. Insert an assistant summary record into `chat_messages` (e.g. *"Generated mind map with 12 nodes and 11 edges (balanced detail)."*).
-  3. Respond with HTTP `200 OK`.
-
----
-
-### 3.3 Job Failure / Rejection: `POST /internal/jobs/{job_id}/fail`
-
-Called when generation cannot be completed.
-
-* **Payload:**
-```jsonc
-{
-  "job_id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
-  "map_id": "c3d4e5f6-a7b8-9012-cdef-1234567890ab",
-  "status": "failed", // or "rejected"
-  "seed_assets": [],
-  "rejected_files": [
-    { "file_name": "corrupt.pdf", "reason": "No extractable text layer found" }
-  ],
-  "error": {
-    "stage": "validate", // e.g. "intake", "generate", "validate", "unknown"
-    "error_type": "ValidationFailure",
-    "message": "Generation failed after retries: Found 2 root nodes",
-    "retryable": true
-  }
-}
-```
-* **Status Distinction**:
-  - `rejected`: The job never ran because inputs were unusable (e.g., all uploaded files failed parsing, topic was empty, or regenerating a map that has no prior seed). `retryable` is `false`.
-  - `failed`: The pipeline ran but failed (e.g., LLM produced invalid JSON after max retries, or external provider outage). `retryable` is `true`.
-* **Backend Actions**:
-  1. Update `generation_jobs`: `status = payload.status`, `error_message = payload.error.message`, `completed_at = now()`.
-  2. Insert an assistant failure message in `chat_messages`.
-  3. Respond with HTTP `200 OK`.
-
----
-
-## 4. Recommended FastAPI Route Sketch (Backend Side)
-
-Here is how the backend routes connect to this architecture:
-
-```python
-import uuid
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
-
-router = APIRouter(prefix="/api/maps", tags=["maps"])
-
-
-class GenerateRequest(BaseModel):
-    topic: str | None = None
-    ideas: str | None = None
-    file_keys: list[str] = []
-    detail_level: str | None = None
-
-
-@router.post("/{map_id}/generate", status_code=status.HTTP_202_ACCEPTED)
-async def generate_map(
-    map_id: uuid.UUID,
-    body: GenerateRequest,
-    user_id: uuid.UUID = Depends(get_current_user_id),
-    db=Depends(get_db),
-    redis=Depends(get_redis_pool),
-    storage=Depends(get_storage_client),
-):
-    # 1. Verify user owns the mind map (under RLS)
-    await assert_map_owner(db, map_id, user_id)
-
-    # 2. Prevent concurrent runs on the same map
-    active_job = await get_active_job(db, map_id)
-    if active_job:
-        raise HTTPException(status_code=409, detail="A generation job is already running for this map.")
-
-    # 3. Create generation_jobs row (status='pending')
-    job_id = uuid.uuid4()
-    await create_job_record(db, job_id=job_id, map_id=map_id, job_type="generate")
-
-    # 4. Generate signed URLs for any files uploaded to Storage
-    file_refs = []
-    for key in body.file_keys:
-        signed_url = await storage.create_signed_url("seed-assets", key, expires_in=1800)
-        file_refs.append(
-            {
-                "file_name": key.split("/")[-1],
-                "mime_type": guess_mime_type(key),
-                "url": signed_url,
-                "storage_key": key,
-            }
-        )
-
-    # 5. Mint a short-lived token for callback authentication
-    callback_token = mint_job_token(job_id)
-
-    # 6. Enqueue GenerationRequest to Redis
-    payload = {
-        "job_id": str(job_id),
-        "map_id": str(map_id),
-        "job_type": "generate",
-        "topic": body.topic,
-        "ideas": body.ideas,
-        "files": file_refs,
-        "regeneration_instruction": None,
-        "detail_level": body.detail_level,
-        "callback_base_url": "https://api.yourdomain.com",
-        "callback_token": callback_token,
-    }
-    await redis.enqueue_job("generate_mindmap", payload, _job_id=str(job_id))
-
-    # 7. Return 202 immediately with job_id so frontend can poll or subscribe
-    return {"job_id": job_id, "status": "pending"}
-```
-
----
-
-## 5. Security & Isolation Model
-
-1. **Supabase RLS Protection**: The backend verifies user JWTs and executes queries against Postgres under RLS or with explicit `WHERE user_id = :uid` checks. The worker never receives user credentials.
-2. **Worker Isolation**: The worker is completely isolated in its own network container/process. It only needs access to:
-   - Redis queue.
-   - Pinecone API.
-   - LLM & Embedding provider APIs.
-   - Internal callback endpoint.
-3. **Callback Authentication**: The `callback_token` is unique per job and minted by the backend. The worker can only invoke callbacks for the specific `job_id` passed in its payload.
-4. **Vector Namespace Isolation**: Pinecone queries and upserts use `namespace=str(map_id)`. Vector lookups from Map A can never read chunks from Map B.
+### 3.6 Long-Term Memory & Dynamic Config Endpoints
+- **`GET /internal/memory?user_id=...&map_id=...&limit=50`**: Authenticated via `X-Internal-Service-Key`, `X-Internal-Job-ID`, and job `Authorization: Bearer <callback_token>`. Retrieves active user + map memories for prompt injection (`<= 10%` token budget).
+- **`POST /internal/memory/propose`**: Same dual auth. Validates `MemoryProposeRequest` (`user_id`, `map_id`, `kind`, `memory_type`, `content`, `importance`), checks rate limits, runs exact + Jaccard (`>= 0.80`) deduplication, and stores up to `MEMORY_PER_USER_LIMIT` (default `500`) rows.
+- **`GET /internal/config`**: Authenticated via `X-Internal-Service-Key` (`PIPELINE_CONFIG_SERVICE_KEY` or `INTERNAL_SERVICE_KEY`). Returns active non-secret `flags`, `llm` provider/model/hyperparameters, and `prompts` version/templates for `DynamicConfigManager`.

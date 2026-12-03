@@ -16,7 +16,7 @@ This is a team course project. Keep each change small, tested, and linked to a s
 
 Backend and `llm/` (from that folder): `uv sync --locked`, `uv run ruff format --check .`, `uv run ruff check .`, `uv run mypy <package>`, `uv run pytest --cov`. The package is `app` for `backend/` and `mindmap_llm` for `llm/`.
 
-Frontend: `npm ci`, `npm run format:check`, `npm run lint`, `npm run typecheck`, `npm run test`, `npm run build`.
+Frontend: `npm ci`, `npm run format:check`, `npm run lint`, `npm run test`, `npm run build`.
 
 Database: `supabase start`, `supabase db reset`, `supabase test db`.
 

@@ -128,13 +128,15 @@ MINDWEAVE implements an enterprise **Dual-Defense Architecture**:
 frontend/
 ├── .env                              # Local environment variables
 ├── .env.example                      # Environment variables template
+├── api.md                            # Frontend HTTP transport, proxy, services, and SPA routes
 ├── index.html                        # Application HTML shell
 ├── package.json                      # Dependencies and scripts
-├── vite.config.js                    # Vite dev proxy configuration (/api, /auth, /me)
+├── vite.config.js                    # Vite dev proxy configuration (/api, /auth, /me, /internal)
 ├── dist/                             # Production build output
 └── src/
     ├── main.jsx                      # App entry point
     ├── App.jsx                       # Routing & ProtectedRoute boundaries
+    ├── __tests__/                    # Vitest component, service, and layout unit tests
     ├── styles/
     │   └── index.css                 # Global tokens, typography, and palette
     ├── services/
@@ -204,7 +206,7 @@ Copy `.env.example` to `.env`:
 ```bash
 VITE_API_URL=
 ```
-*(In development, leave `VITE_API_URL` empty so requests route through the Vite proxy in `vite.config.js` to `http://localhost:8000`).*
+*(In development, leave `VITE_API_URL` empty so requests route through the Vite proxy in `vite.config.js` (`/api`, `/auth` except `/auth/callback`, `/me`, `/memory`, `/admin`, and `/internal`) to `http://localhost:8000`. See [`frontend/api.md`](./api.md) for service contracts.)*
 
 ### 3. Start Development Server
 ```bash

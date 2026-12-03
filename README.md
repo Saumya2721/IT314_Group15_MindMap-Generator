@@ -9,7 +9,7 @@ Group 15, IT314 Software Engineering. Transform raw ideas and reference material
 Sprint 3 deliverables are fully implemented, audited, and verified across all layers:
 - **Role-Based Admin Oversight & Governance (`S3-DB1`, `S3-BE1`, `S3-BE2`, `S3-BE3`, `S3-FE1`)**:
   - Role-based authorization (`profiles.role` = `user` | `admin`) enforced by a non-bypassable `require_admin_role()` FastAPI guard.
-  - Dedicated Admin Panel (`/admin/users`, `/admin/stats`, `/admin/audit-logs`) for user suspension/unsuspension, account deletion with storage cascades, and aggregate-only usage analytics (generation latency, failure rates, daily active users).
+  - Dedicated Admin Panel (`/admin`, `/admin/config`) backed by `/api/admin/users`, `/api/admin/stats`, `/api/admin/audit-log`, `/api/admin/dashboard`, and `/api/admin/config` for user suspension/unsuspension, account deletion with storage & vector cleanups, runtime pipeline config, and aggregate-only usage analytics (generation latency, failure rates, daily active users).
   - Absolute privacy invariant: Admins have **zero SELECT permissions** on user content tables (`mind_maps`, `nodes`, `edges`, `chat_messages`, `agent_memories`), verified by pgTAP tests.
   - Immutable audit logging (`admin_audit_log`) tracking all administrative actions with structured JSONB metadata.
 - **Long-Term Agent Memory (`S3-DB2`, `S3-BE4`, `S3-L3`, `S3-FE2`)**:
@@ -29,9 +29,9 @@ Sprint 3 deliverables are fully implemented, audited, and verified across all la
   - Extractor registry mapping MIME types to specialized document parsers.
   - Cloud Vision Integration: Google Gemini Flash vision API as primary image extractor with graceful PyTesseract fallback.
   - Native document parsing for DOCX (`python-docx`) and PPTX (`python-pptx`) files, converting heading styles and slide titles into structured Markdown.
-  - Live research tools: Wikipedia REST API for topic trees, SSRF-guarded Page Reader (HTML $\to$ clean Markdown), and Semantic Scholar / arXiv search when map purpose is `research`.
+  - Live research tools: Wikipedia REST API for topic trees, SSRF-guarded Page Reader (HTML $\to$ clean Markdown), and Semantic Scholar / arXiv (with OpenAlex fallback) search when map purpose is `research`.
   - Purpose-driven intake: Three distinct generation modes (`General`, `Study`, `Research`) steering model tool policies and depth.
-  - Direct URL seed intake (`POST /api/maps` with `seed_url`) featuring public IP allowlisting and SSRF protection.
+  - Direct URL seed intake (`POST /api/maps/{id}/generate` with `seed_url`) featuring public IP allowlisting and SSRF protection.
 - **Bounded Research Agent Subgraph (`S3-A2`, `S3-A4`)**:
   - Autonomous research loop with query planner, parallel tool execution, canonical URL/DOI deduplication, 1-hour Redis result caching, and 10s execution budget.
   - Degraded-run alerts surfaced to the user when external search fails.
@@ -51,9 +51,10 @@ Sprint 3 deliverables are fully implemented, audited, and verified across all la
 - **Node-Level Partial Regeneration**: Regenerate individual concepts and subtrees in-place without overwriting the rest of the mind map.
 - **Snapshot & Version History**: Automated snapshot triggers, manual snapshot creation, visual graph preview, and one-click rollback with optimistic concurrency control.
 - **Conversational Mind Map Assistant**: Integrated topological chat assistant with cited concepts, grounded sources, and executable action proposals (interactive confirm/dismiss diff cards).
-- **Multi-Format Export Engine**: Export mind maps to high-resolution PNG (transparent, dark, light), paginated vector PDF (A4/Letter), and structured Markdown outlines.
+- **Multi-Format Export Engine**: Server-side SVG/PDF/PNG export (`GET /api/maps/{id}/export`) via `ExportConversionAdapter`, plus client-side PNG (`html2canvas`), paginated vector PDF (`jspdf`, A4/Letter), SVG, and structured Markdown outline exports.
+- **Node Comments & Branch Context**: Persistent node comments (`node_comments` CRUD) that feed branch regeneration instructions (`POST /api/maps/{id}/nodes/{node_id}/regenerate`).
 - **LLM Pipeline Hardening**: Abstract-aware token budgeting (reducing PDF prompts from ~12k to ~3.2k tokens), Groq OTPM rate-limit clamping, safe callback error handling, and optional two-pass hierarchical branch expansion.
-- **Authentication & OAuth**: Dual-defense HttpOnly cookie + tab-scoped session authentication with bounded 30s token/profile caching, optional local `SUPABASE_JWT_SECRET` (strict `aud`/`iss`/`sub`/`role`) / JWKS verification, `is_active_account()` RLS gating on user tables, and Google OAuth using stdlib S256 PKCE verifier generation and persistence.
+- **Authentication & OAuth**: Dual-defense HttpOnly cookie + tab-scoped session authentication with bounded 30s token/profile caching, optional local `SUPABASE_JWT_SECRET` (strict `aud`/`iss`/`sub`/`role`) / JWKS verification, `is_active_account()` RLS gating on user tables, signup email validation (`<= 254` chars) & signup/reset password complexity policy (`>= 8` chars with upper/lower/digit/symbol, leaving login unrestricted for legacy accounts), and Google OAuth using stdlib S256 PKCE verifier generation and persistence.
 - **Reliability, Graph Integrity & Safe Cancellation**:
   - Serialized autosave queue (`useSaveStatus`) and unified node/edge persistence in `EditorWorkspace` preventing concurrent OCC `expected_version` races, with Back-button `flushSave()` guards.
   - Strict structural root protection across generated and legacy all-`default` graphs, transaction-locked edge/batch graph topology validation (blocking detached orphans, explicit-`null` edge endpoints, and unversioned wholesale overwrites), and full multi-parent DAG branch regeneration preserving shared descendants (`preserved_descendant_ids`).
@@ -66,13 +67,14 @@ Sprint 3 deliverables are fully implemented, audited, and verified across all la
 
 | Folder | Purpose |
 | --- | --- |
-| `backend/` | FastAPI REST API, PostgreSQL (`asyncpg`), Supabase Auth & Storage, and job queue dispatching. |
-| `llm/` | Detached ARQ background worker, LangGraph state machine, Pinecone vector store, and Groq/Llama/Qwen models. |
-| `frontend/` | React 18 SPA (Vite), `@xyflow/react` interactive canvas, Outline view, and Warm Editorial Studio design system. |
-| `supabase/` | PostgreSQL schema migrations, RLS security policies, pgTAP tests, and storage bucket configuration. |
+| `backend/` | FastAPI REST API, PostgreSQL (`asyncpg`), Supabase Auth & Storage, and job queue dispatching ([`backend/api.md`](./backend/api.md), [`backend/architecture.md`](./backend/architecture.md)). |
+| `llm/` | Detached ARQ background worker, LangGraph state machine, Pinecone vector store, and Groq/OpenAI/Gemini/OpenRouter models ([`llm/api.md`](./llm/api.md), [`llm/llm.md`](./llm/llm.md)). |
+| `frontend/` | React 18 SPA (Vite), `@xyflow/react` interactive canvas, Outline view, and Warm Editorial Studio design system ([`frontend/api.md`](./frontend/api.md)). |
+| `supabase/` | PostgreSQL schema migrations (`25` migrations), RLS security policies, `14` pgTAP test suites, and storage bucket configuration ([`supabase/api.md`](./supabase/api.md)). |
+| `scripts/` | Repository governance helper (`setup_github.sh` for branch protection, CodeQL, and secret scanning). |
 | `docs/requirements/` | Requirements, user stories (US-01 through US-10), stakeholder analysis, and sprint tracking. |
-| `docs/engineering/` | System architecture, testing strategies, and coding rules. |
-| `docs/pending-and-deferred-issues.md` | Tracked post-deployment deferred items, open schema/contract gaps, and staging verification checklist. |
+| `docs/engineering/` | Coding rules, environment configuration, testing strategy, and Model A/B evaluation (`MODEL_AB_EVALUATION.md`). |
+| `docs/architecture.md` | Cross-service system architecture, search maps design, export specification (`export_service.md`), and ER diagram docs. |
 
 ---
 
@@ -88,21 +90,17 @@ Sprint 3 deliverables are fully implemented, audited, and verified across all la
 ```bash
 cd backend
 cp .env.example .env          # Fill credentials (DATABASE_URL, SUPABASE_*, REDIS_URL, etc.)
-python -m venv .venv
-# Activate: source .venv/bin/activate (Linux/macOS) or .venv\Scripts\activate (Windows)
-pip install -e .
-uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+uv sync                       # Recommended (or use a Python 3.12+ venv)
+uv run uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 API Base: `http://localhost:8000` | OpenAPI Docs: `http://localhost:8000/docs`
 
 ### 2. LLM / ARQ Background Worker
 ```bash
 cd llm
-cp .env.example .env          # Fill GROQ_API_KEY, PINECONE_*, REDIS_URL, etc.
-python -m venv .venv
-# Activate: source .venv/bin/activate (Linux/macOS) or .venv\Scripts\activate (Windows)
-pip install -e .
-python -m arq mindmap_llm.worker.settings.WorkerSettings
+cp .env.example .env          # Fill GROQ/LLM_API_KEY, PINECONE_*, REDIS_URL, etc.
+uv sync
+uv run python -m arq mindmap_llm.worker.settings.WorkerSettings
 ```
 
 ### 3. Frontend Application

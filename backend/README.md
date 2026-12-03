@@ -31,8 +31,8 @@ backend/
 │   ├── contracts/            # Wire contracts (GenerationRequest, FileRef, JobType)
 │   ├── core/                 # Config (settings), Supabase admin client, security helpers
 │   ├── maps/                 # Map CRUD, graph mutation, nodes/edges, DAG graph validator
-│   ├── memories/             # Legacy/compat memory router module
-│   ├── memory/               # Long-term agent memory CRUD, context assembly, & callback endpoints
+│   ├── memories/             # Long-term agent memory CRUD, GDPR export, & worker proposal endpoints
+│   ├── memory/               # Short-term sliding-window chat context, summary, & callback router
 │   ├── routes/               # API routers (admin, auth, users, internal worker callbacks)
 │   ├── services/             # ARQ queue, branch_regen, export_service, generator, mindmap_service, rate_limiter, runner, pipeline_config
 │   ├── snapshots/            # Map snapshot versioning, history, and restore handlers
@@ -42,7 +42,7 @@ backend/
 │   ├── models.py             # Domain dataclasses for DB rows & records
 │   └── repository.py         # Asyncpg query repository for maps, nodes, edges, jobs, snapshots
 ├── tests/
-│   └── unit/                 # Pytest unit tests (auth, contracts, graph, DAG regen, storage cleanup)
+│   └── unit/                 # Pytest unit tests (auth constraints, contracts, graph, DAG regen, storage cleanup)
 └── pyproject.toml            # Dependencies, Ruff, Mypy, and Pytest configuration
 ```
 
@@ -53,7 +53,8 @@ backend/
 ### Authentication & Profiles
 | Method | Endpoint | Description |
 |---|---|---|
-| `POST` | `/auth/signup`, `/auth/login`, `/auth/logout` | Session management with HttpOnly cookies & Bearer tokens. |
+| `POST` | `/auth/signup`, `/auth/login`, `/auth/logout` | Session management with HttpOnly cookies & Bearer tokens (`signup` enforces email format/`<=254` chars and `>=8`-char upper/lower/digit/symbol password; `login` remains unrestricted for existing accounts). |
+| `POST` | `/auth/reset-password` | Update password for recovery session, enforcing `>=8`-char upper/lower/digit/symbol policy (`400` before calling Supabase). |
 | `GET` | `/auth/google`, `/auth/google/callback` | Google OAuth with PKCE verifier cookie persistence. |
 | `GET` | `/me` | Hydrate profile and role (`user` / `admin`) for authenticated session. |
 
@@ -61,7 +62,9 @@ backend/
 | Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/api/maps` | List user-owned mind maps with search and sorting. |
-| `POST` | `/api/maps` | Create draft or manual mind map with optional `purpose` and `seed_url`. |
+| `POST` | `/api/maps` | Create a draft or manual mind map (`title`). |
+| `POST` | `/api/maps/{id}/generate` | Start graph synthesis from uploaded files, inline text, `seed_url`, and `purpose`. |
+| `POST` | `/api/maps/{id}/regenerate` | Regenerate the full mind map graph from existing or updated seed inputs. |
 | `GET` | `/api/maps/{id}` | Fetch map metadata (`version`, `latest_job_id`, `latest_job_status`, `latest_job_progress`, `latest_job_type`). |
 | `PATCH` | `/api/maps/{id}` | Update map title, description, visibility, or viewport (rejects unsupported `tags`/`theme` with `422`). |
 | `POST` | `/api/maps/{id}/generate` | Dispatch full-map generation job to worker (`409` on duplicate active job). |
@@ -78,8 +81,14 @@ backend/
 | `GET` | `/api/maps/{id}/snapshots` | List version snapshots with node/edge counts. |
 | `POST` | `/api/maps/{id}/snapshots` | Create manual map snapshot. |
 | `POST` | `/api/maps/{id}/snapshots/{snapshot_id}/restore` | Rollback map graph to previous version snapshot. |
+| `POST` | `/api/maps/{id}/export` | Convert client-generated SVG/Markdown/graph exports into PDF or other target formats. |
+| `GET` | `/api/maps/{id}/jobs` | List synthesis, regeneration, and chat jobs for a map. |
+| `GET` | `/api/maps/{id}/jobs/{job_id}` | Poll job progress, status, and error details. |
+| `POST` | `/api/maps/{id}/jobs/{job_id}/cancel` | Cancel an in-progress generation or regeneration job. |
+| `GET` | `/api/maps/{id}/nodes/{node_id}/comments` | List collaborative comments attached to a node. |
+| `POST` | `/api/maps/{id}/nodes/{node_id}/comments` | Add a comment to a node. |
 | `GET` | `/api/maps/{id}/chat` | Fetch conversation history for map assistant. |
-| `POST` | `/api/maps/{id}/chat` | Send query or refinement instruction to assistant. |
+| `POST` | `/api/chat/messages` | Send query or refinement instruction to the conversational assistant. |
 | `POST` | `/api/chat/actions/{message_id}/confirm` | Confirm (`is_confirmed=true`) or atomically dismiss (`is_confirmed=false`) a proposed chat action (`400` on empty proposal, `409` on race). |
 
 ### Long-Term Agent Memory
@@ -100,10 +109,15 @@ backend/
 | `POST` | `/admin/users/{user_id}/unsuspend` | Restore user account access. |
 | `DELETE`| `/admin/users/{user_id}` | Cascade-delete user account and clean up storage files. |
 | `GET` | `/admin/stats` | Aggregate metrics (generation count, latency, failure rate). |
-| `GET` | `/admin/audit-logs` | Chronological administrative audit logs with JSONB details. |
-| `GET` | `/admin/config` | Read current active pipeline runtime settings. |
-| `PATCH`| `/admin/config` | Update active pipeline settings (two-pass, research engine, model). |
+| `GET` | `/admin/dashboard` | Composite admin dashboard payload from privacy-safe aggregate views. |
+| `GET` | `/admin/audit-log` | Chronological administrative audit log with JSONB details. |
+| `GET` | `/admin/config` | Read runtime pipeline configuration (`public.pipeline_config`). |
+| `PATCH` | `/admin/config` | Update runtime pipeline configuration (`public.pipeline_config`). |
 | `GET` | `/internal/config` | Internal worker endpoint to fetch active pipeline settings. |
+| `GET` | `/api/health` | Liveness probe endpoint. |
+| `GET` | `/api/health/ready` | Readiness probe checking PostgreSQL and Redis connectivity. |
+
+For full request/response schemas and `/internal/*` worker callback contracts, see [`backend/api.md`](./api.md).
 
 ---
 
