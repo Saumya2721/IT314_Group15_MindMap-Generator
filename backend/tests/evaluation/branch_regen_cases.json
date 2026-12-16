@@ -1,0 +1,219 @@
+[
+  {
+    "id": "case_01_dragged_siblings",
+    "description": "Tree branch regeneration preserves manually dragged sibling coordinates and removes old private children.",
+    "expected_valid": true,
+    "target_node_id": "00000000-0000-4000-8000-000000000002",
+    "existing_nodes": [
+      {"id": "00000000-0000-4000-8000-000000000001", "label": "Root Concept", "node_type": "root", "pos_x": 80.0, "pos_y": 80.0},
+      {"id": "00000000-0000-4000-8000-000000000002", "label": "Branch A", "node_type": "default", "pos_x": 200.0, "pos_y": 280.0},
+      {"id": "00000000-0000-4000-8000-000000000003", "label": "Dragged Branch B", "node_type": "default", "pos_x": 920.0, "pos_y": 310.0},
+      {"id": "00000000-0000-4000-8000-000000000004", "label": "B Child", "node_type": "default", "pos_x": 920.0, "pos_y": 510.0},
+      {"id": "00000000-0000-4000-8000-000000000005", "label": "Old A Child", "node_type": "default", "pos_x": 200.0, "pos_y": 480.0}
+    ],
+    "existing_edges": [
+      {"id": "10000000-0000-4000-8000-000000000001", "source_node_id": "00000000-0000-4000-8000-000000000001", "target_node_id": "00000000-0000-4000-8000-000000000002", "label": "contains"},
+      {"id": "10000000-0000-4000-8000-000000000002", "source_node_id": "00000000-0000-4000-8000-000000000001", "target_node_id": "00000000-0000-4000-8000-000000000003", "label": "contains"},
+      {"id": "10000000-0000-4000-8000-000000000003", "source_node_id": "00000000-0000-4000-8000-000000000003", "target_node_id": "00000000-0000-4000-8000-000000000004", "label": "leads to"},
+      {"id": "10000000-0000-4000-8000-000000000004", "source_node_id": "00000000-0000-4000-8000-000000000002", "target_node_id": "00000000-0000-4000-8000-000000000005", "label": "expands"}
+    ],
+    "branch_nodes": [
+      {"id": "00000000-0000-4000-8000-000000000002", "label": "Branch A (Refined)", "node_type": "default"},
+      {"id": "00000000-0000-4000-8000-000000000101", "label": "New A Child 1", "node_type": "default"},
+      {"id": "00000000-0000-4000-8000-000000000102", "label": "New A Child 2", "node_type": "default"}
+    ],
+    "branch_edges": [
+      {"id": "20000000-0000-4000-8000-000000000101", "source_node_id": "00000000-0000-4000-8000-000000000002", "target_node_id": "00000000-0000-4000-8000-000000000101", "label": "covers"},
+      {"id": "20000000-0000-4000-8000-000000000102", "source_node_id": "00000000-0000-4000-8000-000000000002", "target_node_id": "00000000-0000-4000-8000-000000000102", "label": "covers"}
+    ],
+    "expected_preserved_descendants": [],
+    "expected_deleted_descendants": ["00000000-0000-4000-8000-000000000005"]
+  },
+  {
+    "id": "case_02_diamond_shared_descendant",
+    "description": "Diamond DAG R->A, R->B, A->S, B->S, S->T preserves shared descendant S and downstream T when A regenerates.",
+    "expected_valid": true,
+    "target_node_id": "00000000-0000-4000-8000-000000000002",
+    "existing_nodes": [
+      {"id": "00000000-0000-4000-8000-000000000001", "label": "Root", "node_type": "root", "pos_x": 360.0, "pos_y": 80.0},
+      {"id": "00000000-0000-4000-8000-000000000002", "label": "Branch A", "node_type": "default", "pos_x": 200.0, "pos_y": 280.0},
+      {"id": "00000000-0000-4000-8000-000000000003", "label": "Branch B", "node_type": "default", "pos_x": 520.0, "pos_y": 280.0},
+      {"id": "00000000-0000-4000-8000-000000000004", "label": "Shared S", "node_type": "default", "pos_x": 520.0, "pos_y": 480.0},
+      {"id": "00000000-0000-4000-8000-000000000005", "label": "Tail T", "node_type": "default", "pos_x": 520.0, "pos_y": 680.0}
+    ],
+    "existing_edges": [
+      {"id": "10000000-0000-4000-8000-000000000001", "source_node_id": "00000000-0000-4000-8000-000000000001", "target_node_id": "00000000-0000-4000-8000-000000000002", "label": "has"},
+      {"id": "10000000-0000-4000-8000-000000000002", "source_node_id": "00000000-0000-4000-8000-000000000001", "target_node_id": "00000000-0000-4000-8000-000000000003", "label": "has"},
+      {"id": "10000000-0000-4000-8000-000000000003", "source_node_id": "00000000-0000-4000-8000-000000000002", "target_node_id": "00000000-0000-4000-8000-000000000004", "label": "links"},
+      {"id": "10000000-0000-4000-8000-000000000004", "source_node_id": "00000000-0000-4000-8000-000000000003", "target_node_id": "00000000-0000-4000-8000-000000000004", "label": "links"},
+      {"id": "10000000-0000-4000-8000-000000000005", "source_node_id": "00000000-0000-4000-8000-000000000004", "target_node_id": "00000000-0000-4000-8000-000000000005", "label": "feeds"}
+    ],
+    "branch_nodes": [
+      {"id": "00000000-0000-4000-8000-000000000002", "label": "Branch A Updated", "node_type": "default"},
+      {"id": "00000000-0000-4000-8000-000000000201", "label": "Fresh A Subtopic", "node_type": "default"}
+    ],
+    "branch_edges": [
+      {"id": "20000000-0000-4000-8000-000000000201", "source_node_id": "00000000-0000-4000-8000-000000000002", "target_node_id": "00000000-0000-4000-8000-000000000201", "label": "details"}
+    ],
+    "expected_preserved_descendants": ["00000000-0000-4000-8000-000000000004", "00000000-0000-4000-8000-000000000005"],
+    "expected_deleted_descendants": []
+  },
+  {
+    "id": "case_03_mixed_private_and_shared_subtree",
+    "description": "Regenerating A deletes private subtree P1->P2 while preserving externally shared S->T and external edge B->S.",
+    "expected_valid": true,
+    "target_node_id": "00000000-0000-4000-8000-000000000002",
+    "existing_nodes": [
+      {"id": "00000000-0000-4000-8000-000000000001", "label": "Root", "node_type": "root", "pos_x": 500.0, "pos_y": 80.0},
+      {"id": "00000000-0000-4000-8000-000000000002", "label": "Branch A", "node_type": "default", "pos_x": 300.0, "pos_y": 280.0},
+      {"id": "00000000-0000-4000-8000-000000000003", "label": "Branch B", "node_type": "default", "pos_x": 900.0, "pos_y": 280.0},
+      {"id": "00000000-0000-4000-8000-000000000004", "label": "Private P1", "node_type": "default", "pos_x": 120.0, "pos_y": 480.0},
+      {"id": "00000000-0000-4000-8000-000000000005", "label": "Private P2", "node_type": "default", "pos_x": 120.0, "pos_y": 680.0},
+      {"id": "00000000-0000-4000-8000-000000000006", "label": "Shared S", "node_type": "default", "pos_x": 900.0, "pos_y": 480.0},
+      {"id": "00000000-0000-4000-8000-000000000007", "label": "Shared Tail T", "node_type": "default", "pos_x": 900.0, "pos_y": 680.0}
+    ],
+    "existing_edges": [
+      {"id": "10000000-0000-4000-8000-000000000001", "source_node_id": "00000000-0000-4000-8000-000000000001", "target_node_id": "00000000-0000-4000-8000-000000000002", "label": "branch"},
+      {"id": "10000000-0000-4000-8000-000000000002", "source_node_id": "00000000-0000-4000-8000-000000000001", "target_node_id": "00000000-0000-4000-8000-000000000003", "label": "branch"},
+      {"id": "10000000-0000-4000-8000-000000000003", "source_node_id": "00000000-0000-4000-8000-000000000002", "target_node_id": "00000000-0000-4000-8000-000000000004", "label": "owns"},
+      {"id": "10000000-0000-4000-8000-000000000004", "source_node_id": "00000000-0000-4000-8000-000000000004", "target_node_id": "00000000-0000-4000-8000-000000000005", "label": "owns"},
+      {"id": "10000000-0000-4000-8000-000000000005", "source_node_id": "00000000-0000-4000-8000-000000000004", "target_node_id": "00000000-0000-4000-8000-000000000006", "label": "cross"},
+      {"id": "10000000-0000-4000-8000-000000000006", "source_node_id": "00000000-0000-4000-8000-000000000003", "target_node_id": "00000000-0000-4000-8000-000000000006", "label": "supports"},
+      {"id": "10000000-0000-4000-8000-000000000007", "source_node_id": "00000000-0000-4000-8000-000000000006", "target_node_id": "00000000-0000-4000-8000-000000000007", "label": "extends"}
+    ],
+    "branch_nodes": [
+      {"id": "00000000-0000-4000-8000-000000000002", "label": "Branch A Replaced", "node_type": "default"},
+      {"id": "00000000-0000-4000-8000-000000000301", "label": "New Concept N1", "node_type": "default"}
+    ],
+    "branch_edges": [
+      {"id": "20000000-0000-4000-8000-000000000301", "source_node_id": "00000000-0000-4000-8000-000000000002", "target_node_id": "00000000-0000-4000-8000-000000000301", "label": "explains"}
+    ],
+    "expected_preserved_descendants": ["00000000-0000-4000-8000-000000000006", "00000000-0000-4000-8000-000000000007"],
+    "expected_deleted_descendants": ["00000000-0000-4000-8000-000000000004", "00000000-0000-4000-8000-000000000005"]
+  },
+  {
+    "id": "case_04_collision_horizontal_shift",
+    "description": "Anchored branch child at (700, 680) collides with retained node at (700, 680) and shifts right without moving retained nodes.",
+    "expected_valid": true,
+    "target_node_id": "00000000-0000-4000-8000-000000000002",
+    "existing_nodes": [
+      {"id": "00000000-0000-4000-8000-000000000001", "label": "Root", "node_type": "root", "pos_x": 400.0, "pos_y": 80.0},
+      {"id": "00000000-0000-4000-8000-000000000002", "label": "Anchored Target", "node_type": "default", "pos_x": 700.0, "pos_y": 480.0},
+      {"id": "00000000-0000-4000-8000-000000000003", "label": "Retained Obstacle", "node_type": "default", "pos_x": 700.0, "pos_y": 680.0}
+    ],
+    "existing_edges": [
+      {"id": "10000000-0000-4000-8000-000000000001", "source_node_id": "00000000-0000-4000-8000-000000000001", "target_node_id": "00000000-0000-4000-8000-000000000002", "label": "has"},
+      {"id": "10000000-0000-4000-8000-000000000002", "source_node_id": "00000000-0000-4000-8000-000000000001", "target_node_id": "00000000-0000-4000-8000-000000000003", "label": "has"}
+    ],
+    "branch_nodes": [
+      {"id": "00000000-0000-4000-8000-000000000002", "label": "Anchored Target", "node_type": "default"},
+      {"id": "00000000-0000-4000-8000-000000000401", "label": "Shifted Child", "node_type": "default"}
+    ],
+    "branch_edges": [
+      {"id": "20000000-0000-4000-8000-000000000401", "source_node_id": "00000000-0000-4000-8000-000000000002", "target_node_id": "00000000-0000-4000-8000-000000000401", "label": "spawns"}
+    ],
+    "expected_preserved_descendants": [],
+    "expected_deleted_descendants": []
+  },
+  {
+    "id": "case_05_reemitted_shared_id_and_dup_edge",
+    "description": "Worker re-emits preserved shared node S and duplicate edge B->S; merge preserves original S and deduplicates edges.",
+    "expected_valid": true,
+    "target_node_id": "00000000-0000-4000-8000-000000000002",
+    "existing_nodes": [
+      {"id": "00000000-0000-4000-8000-000000000001", "label": "Root", "node_type": "root", "pos_x": 440.0, "pos_y": 80.0},
+      {"id": "00000000-0000-4000-8000-000000000002", "label": "Branch A", "node_type": "default", "pos_x": 240.0, "pos_y": 280.0},
+      {"id": "00000000-0000-4000-8000-000000000003", "label": "Branch B", "node_type": "default", "pos_x": 640.0, "pos_y": 280.0},
+      {"id": "00000000-0000-4000-8000-000000000004", "label": "Shared Concept Original", "node_type": "default", "pos_x": 640.0, "pos_y": 480.0}
+    ],
+    "existing_edges": [
+      {"id": "10000000-0000-4000-8000-000000000001", "source_node_id": "00000000-0000-4000-8000-000000000001", "target_node_id": "00000000-0000-4000-8000-000000000002", "label": "has"},
+      {"id": "10000000-0000-4000-8000-000000000002", "source_node_id": "00000000-0000-4000-8000-000000000001", "target_node_id": "00000000-0000-4000-8000-000000000003", "label": "has"},
+      {"id": "10000000-0000-4000-8000-000000000003", "source_node_id": "00000000-0000-4000-8000-000000000002", "target_node_id": "00000000-0000-4000-8000-000000000004", "label": "relates"},
+      {"id": "10000000-0000-4000-8000-000000000004", "source_node_id": "00000000-0000-4000-8000-000000000003", "target_node_id": "00000000-0000-4000-8000-000000000004", "label": "relates"}
+    ],
+    "branch_nodes": [
+      {"id": "00000000-0000-4000-8000-000000000002", "label": "Branch A", "node_type": "default"},
+      {"id": "00000000-0000-4000-8000-000000000004", "label": "Overwrite Attempt", "node_type": "default"},
+      {"id": "00000000-0000-4000-8000-000000000501", "label": "New A Leaf", "node_type": "default"}
+    ],
+    "branch_edges": [
+      {"id": "20000000-0000-4000-8000-000000000501", "source_node_id": "00000000-0000-4000-8000-000000000002", "target_node_id": "00000000-0000-4000-8000-000000000501", "label": "adds"},
+      {"id": "20000000-0000-4000-8000-000000000502", "source_node_id": "00000000-0000-4000-8000-000000000003", "target_node_id": "00000000-0000-4000-8000-000000000004", "label": "relates"}
+    ],
+    "expected_preserved_descendants": ["00000000-0000-4000-8000-000000000004"],
+    "expected_deleted_descendants": []
+  },
+  {
+    "id": "case_06_multi_level_branch_expansion",
+    "description": "Two-level regenerated branch stays anchored at (300, 280) with levels at y=480 and y=680 while sibling B stays at (1100, 280).",
+    "expected_valid": true,
+    "target_node_id": "00000000-0000-4000-8000-000000000002",
+    "existing_nodes": [
+      {"id": "00000000-0000-4000-8000-000000000001", "label": "Root", "node_type": "root", "pos_x": 500.0, "pos_y": 80.0},
+      {"id": "00000000-0000-4000-8000-000000000002", "label": "Branch A", "node_type": "default", "pos_x": 300.0, "pos_y": 280.0},
+      {"id": "00000000-0000-4000-8000-000000000003", "label": "Branch B", "node_type": "default", "pos_x": 1100.0, "pos_y": 280.0}
+    ],
+    "existing_edges": [
+      {"id": "10000000-0000-4000-8000-000000000001", "source_node_id": "00000000-0000-4000-8000-000000000001", "target_node_id": "00000000-0000-4000-8000-000000000002", "label": "has"},
+      {"id": "10000000-0000-4000-8000-000000000002", "source_node_id": "00000000-0000-4000-8000-000000000001", "target_node_id": "00000000-0000-4000-8000-000000000003", "label": "has"}
+    ],
+    "branch_nodes": [
+      {"id": "00000000-0000-4000-8000-000000000002", "label": "Branch A", "node_type": "default"},
+      {"id": "00000000-0000-4000-8000-000000000601", "label": "Child 1", "node_type": "default"},
+      {"id": "00000000-0000-4000-8000-000000000602", "label": "Child 2", "node_type": "default"},
+      {"id": "00000000-0000-4000-8000-000000000603", "label": "Grandchild 1", "node_type": "default"}
+    ],
+    "branch_edges": [
+      {"id": "20000000-0000-4000-8000-000000000601", "source_node_id": "00000000-0000-4000-8000-000000000002", "target_node_id": "00000000-0000-4000-8000-000000000601", "label": "part"},
+      {"id": "20000000-0000-4000-8000-000000000602", "source_node_id": "00000000-0000-4000-8000-000000000002", "target_node_id": "00000000-0000-4000-8000-000000000602", "label": "part"},
+      {"id": "20000000-0000-4000-8000-000000000603", "source_node_id": "00000000-0000-4000-8000-000000000601", "target_node_id": "00000000-0000-4000-8000-000000000603", "label": "detail"}
+    ],
+    "expected_preserved_descendants": [],
+    "expected_deleted_descendants": []
+  },
+  {
+    "id": "case_07_adversarial_cycle_rejected",
+    "description": "Adversarial branch output introduces a cycle A->C1->A and must fail post-merge DAG validation.",
+    "expected_valid": false,
+    "target_node_id": "00000000-0000-4000-8000-000000000002",
+    "existing_nodes": [
+      {"id": "00000000-0000-4000-8000-000000000001", "label": "Root", "node_type": "root", "pos_x": 300.0, "pos_y": 80.0},
+      {"id": "00000000-0000-4000-8000-000000000002", "label": "Branch A", "node_type": "default", "pos_x": 300.0, "pos_y": 280.0}
+    ],
+    "existing_edges": [
+      {"id": "10000000-0000-4000-8000-000000000001", "source_node_id": "00000000-0000-4000-8000-000000000001", "target_node_id": "00000000-0000-4000-8000-000000000002", "label": "has"}
+    ],
+    "branch_nodes": [
+      {"id": "00000000-0000-4000-8000-000000000002", "label": "Branch A", "node_type": "default"},
+      {"id": "00000000-0000-4000-8000-000000000701", "label": "Cycle Node", "node_type": "default"}
+    ],
+    "branch_edges": [
+      {"id": "20000000-0000-4000-8000-000000000701", "source_node_id": "00000000-0000-4000-8000-000000000002", "target_node_id": "00000000-0000-4000-8000-000000000701", "label": "to"},
+      {"id": "20000000-0000-4000-8000-000000000702", "source_node_id": "00000000-0000-4000-8000-000000000701", "target_node_id": "00000000-0000-4000-8000-000000000002", "label": "back"}
+    ],
+    "expected_preserved_descendants": [],
+    "expected_deleted_descendants": []
+  },
+  {
+    "id": "case_08_adversarial_dangling_edge_rejected",
+    "description": "Adversarial branch output contains an edge to a non-existent node and must fail post-merge validation.",
+    "expected_valid": false,
+    "target_node_id": "00000000-0000-4000-8000-000000000002",
+    "existing_nodes": [
+      {"id": "00000000-0000-4000-8000-000000000001", "label": "Root", "node_type": "root", "pos_x": 300.0, "pos_y": 80.0},
+      {"id": "00000000-0000-4000-8000-000000000002", "label": "Branch A", "node_type": "default", "pos_x": 300.0, "pos_y": 280.0}
+    ],
+    "existing_edges": [
+      {"id": "10000000-0000-4000-8000-000000000001", "source_node_id": "00000000-0000-4000-8000-000000000001", "target_node_id": "00000000-0000-4000-8000-000000000002", "label": "has"}
+    ],
+    "branch_nodes": [
+      {"id": "00000000-0000-4000-8000-000000000002", "label": "Branch A", "node_type": "default"}
+    ],
+    "branch_edges": [
+      {"id": "20000000-0000-4000-8000-000000000801", "source_node_id": "00000000-0000-4000-8000-000000000002", "target_node_id": "00000000-0000-4000-8000-000000000999", "label": "broken"}
+    ],
+    "expected_preserved_descendants": [],
+    "expected_deleted_descendants": []
+  }
+]
