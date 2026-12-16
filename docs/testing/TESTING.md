@@ -17,6 +17,9 @@ uv run ruff format --check . && uv run ruff check .
 uv run mypy app            # mypy mindmap_llm in llm/
 uv run pytest --cov=app --cov-report=term-missing
 
+# branch regeneration evaluation suite (from backend/)
+uv run python tests/evaluation/branch_regen_eval.py
+
 # frontend/
 npm ci && npm run format:check && npm run lint && npm run test && npm run build
 
